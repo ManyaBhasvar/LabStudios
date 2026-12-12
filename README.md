@@ -16,8 +16,8 @@ Built for **Edvinci AI Hackathon 2026** — **Problem Statement PS-04**: *Build 
 
 1. **Dynamic AI Agent Studio** *(Planned UI — Persistence & Orchestrator Foundation Ready)*
    A no-code interface where users define, customize, persist, and execute specialized AI agents without writing orchestration code.
-2. **Dynamic AI Harness** *(Core Orchestrator Operational — Advanced Harness Engines Planned)*
-   A shared execution engine providing automatic internal planning, bounded lease-and-advance execution, resource budgeting, checkpointing, and evidence-aware completion verification. Advanced adaptive context management, loop prevention, crash recovery, and compiler stages belong to subsequent checkpoints.
+2. **Dynamic AI Harness** *(Adaptive Dynamic Harness Operational — Recovery/Governor/UI Deferred)*
+   A shared two-loop execution system (`Decide -> Execute -> Observe` inner loop + `Monitor -> Evaluate -> Reconfigure -> Resume` outer adaptation loop) providing compiled versioned runtime configurations, layered adaptive context management (`C0`–`C6`), execution intelligence & loop prevention, bounded replanning, dynamic capability exposure, and trusted runtime skills. Crash reconciliation, full Resource Governor, and Inspector UI belong to subsequent checkpoints.
 3. **Scholarship Discovery Agent** *(Planned Flagship Agent)*
    Our flagship end-to-end agent operating on the shared harness to search live scholarship sources, analyze student eligibility, verify findings against real sources, and generate downloadable scholarship spreadsheets.
 
@@ -86,6 +86,38 @@ Generated XLSX and Markdown files are uploaded via `PrivateArtifactStorageServic
 
 ---
 
+## Dynamic AI Harness Architecture (Checkpoint 06)
+
+### Inner & Outer Control Loops
+Within each lease-protected `advanceRun` invocation (no unbounded while-loops and no manually selectable Plan/Build modes), `CoreAgentOrchestrator` coordinates two interconnected control loops:
+- **Inner Agent Execution Loop:** `Decide -> Execute -> Observe` (builds prompt context, requests a schema-validated `agent_decision`, runs loop/permission guards, executes at most one permitted tool via `ToolGateway`, records observation & evidence).
+- **Outer Harness Adaptation Loop:** `Monitor -> Evaluate -> Reconfigure -> Resume` (`AdaptationController` evaluates deterministic triggers at pre-decision and post-step boundaries, adapts `RuntimeHarnessConfig`, compacts context, updates active capabilities/skills, blocks loops, and schedules bounded replans).
+
+### Harness Compiler & Versioned Runtime Configuration
+- **`compileDynamicHarness` (`src/core/harness/compiler.ts`) & `RuntimeHarnessConfig` (`src/core/harness/configuration.ts`):** Compiles initial task-specific configuration (`strategy`, `executionStage`, `activeTools`, `activeSkills`, `contextPolicy`, `verificationRequirements`, `adaptationPolicy`, `protectedInvariants`) validated by Zod.
+- **Conditional Versioning & Persistence (`supabase/migrations/202612120005_commit_run_advance_harness_config.sql`):** Meaningful configuration transitions increment `runs.harness_config_version` and persist atomically to `runs.harness_config` + `checkpoints.harness_config` (`harness_compiled`, `harness_reconfigured`, `toolset_changed`, `skill_activated`, `skill_deactivated`). Protected invariants (`ownerId`, `originalObjectiveHash`, `allowDestructiveActions: false`, immutable tool allowlist, hard resource budgets) cannot be altered silently by adaptation or model output.
+
+### Adaptive Context Engine (`src/core/context/`)
+- **Layered Context Model (`C0`–`C6`):** Separates protected system boundaries (`C0`), original objective/instructions/criteria (`C1`), active plan/stage/budget/activeTools (`C2`), authorized user knowledge (`C3`), recent deduplicated observations (`C4`), compacted older summaries & failed approaches (`C5`), and relevance-scored external source excerpts (`C6`, tagged `untrustedExternalData: true`).
+- **Compaction & Token Estimation (`token-estimator.ts`, `compaction.ts`, `health-monitor.ts`):** Uses a deterministic ~4-chars-per-token heuristic (`estimatedTokens`) to budget context without extra pre-call tokenization API latency, never claiming estimates as exact billing counts. Deduplicates identical observations, compacts oversized webpage extracts into keyword-matched excerpts (preserving truncation flags & full DB evidence rows), and emits measured `context_optimized` events (calculated `((before - after) / before) * 100`). Protected `C0+C1` overflow fails explicitly rather than silently truncating required instructions.
+
+### Execution Intelligence, Loop Prevention & Adaptive Replanning (`src/core/intelligence/`)
+- **Action Fingerprinting & Progress (`action-fingerprint.ts`, `progress-monitor.ts`):** Persists canonical SHA-256 `action_fingerprint` hashes in `run_steps` alongside execution state digests.
+- **Loop Detector & Bounded Replanner (`loop-detector.ts`, `replanner.ts`):** Blocks identical failed actions after `2` failures under unchanged state digests (allowing legitimate retries when new user input or evidence changes state), catches repeated no-progress calls and consecutive unsupported completion proposals, emits `loop_detected` / `repeated_action_blocked` / `progress_stalled` / `replan_requested`, and runs bounded `plan_revised` recovery on the subsequent advance without exceeding `maxModelCalls` or `maxReplansPerRun`.
+
+### Dynamic Capability Exposure & Trusted Skills (`src/core/capabilities/`, `src/core/skills/`, `src/skills/`)
+- **Capability Engine:** Exposes stage-specific non-destructive tool subsets (e.g. `discover` -> `extract` -> `synthesize` -> `verify`), supports justified expansion of authorized enabled tools, and passes intersected `activeTools` directly to `ToolGateway` for physical enforcement (`TOOL_NOT_ALLOWED`).
+- **Trusted Skills:** Code-defined, read-only prompt modules for `web_research`, `eligibility_matching` (guidance-only at this checkpoint), and `spreadsheet_generation`. Enforces `definition.enabledSkills` when specified and cannot grant tools or execute arbitrary code.
+
+### Controlled Evaluation Summary (Mocked Basic vs Dynamic)
+`npm run test:evaluation` executes an 8-scenario comparison (`tests/evaluation/harness-evaluation.test.ts`) holding identical inputs, security boundaries, permissions, and budgets across `executionMode: "basic"` and `executionMode: "dynamic"` using mocked providers/tools:
+- **Where Dynamic Added Value:** Recovered blocked loops to completion in Scenario 3 (repeated failed search: Dynamic `completed` vs Basic `failed`) and Scenario 4 (duplicate source reads: Dynamic `completed` vs Basic `partially_completed`), reduced peak context size across multi-extract noise in Scenario 2 (`1836` vs `2498` estimated tokens, `26.5%` reduction), and traced justified toolset expansions in Scenario 6.
+- **Honest Trade-Offs:** On minimal 1–2 tool tasks (Scenarios 1, 6), Dynamic added ~`87–167` estimated prompt tokens due to structured layer metadata and skill instructions. Live model execution also remains bounded by upstream API quotas (`15 RPM` Free Tier on `gemini-3.5-flash-lite`).
+
+What is genuinely adaptive: context selection and deterministic compaction, stage-aligned tool exposure enforced by `ToolGateway`, relevant skill activation, persisted versioned configuration transitions, and loop-triggered bounded replanning. The harness never rewrites its own source code, trains models, or guarantees completion on arbitrary tasks.
+
+---
+
 ## Environment Setup
 
 ```bash
@@ -121,6 +153,7 @@ Configure in `.env.local` (and Vercel project environment variables; never commi
 | `test:integration:artifacts` | `npm run test:integration:artifacts` | Run live Supabase private artifact storage & ExcelJS integration test |
 | `test:integration:orchestrator` | `npm run test:integration:orchestrator` | Run Core Orchestrator PostgreSQL & private Storage integration test (fixture AI/Tavily) |
 | `test:integration:agent-live` | `npm run test:integration:agent-live` | Run opt-in end-to-end live agent execution test (Gemini, Tavily, ExcelJS, Supabase) |
+| `test:evaluation` | `npm run test:evaluation` | Run 8-scenario Basic-vs-Dynamic controlled harness evaluation (`vitest.evaluation.config.mts`) |
 | `test:e2e` | `npm run test:e2e` | Run Playwright smoke tests (`tests/e2e`) |
 
 ---
@@ -131,8 +164,9 @@ Configure in `.env.local` (and Vercel project environment variables; never commi
 - **Checkpoint 02 (Completed):** Node `24.x` config, Zod env separation, 8-table Supabase schema & migrations (`vtmquogjvkiiobtzoijc`), HMAC-signed demo sessions, `GET /api/health`, `GET /api/session`, DB integration tests, and live Vercel deployment (`https://dynamic-agent-studio.vercel.app`).
 - **Checkpoint 03 (Completed):** `@google/genai` `3.9.0`, AI Gateway, Gemini adapter, model registry, Zod structured output, `agentDecisionSchema`, resilience/error normalization, and live Gemini verification on `gemini-3.5-flash-lite`.
 - **Checkpoint 04 (Completed):** `exceljs` `4.4.0` installed, private `artifacts` Storage bucket migration applied, `ToolRegistry`, `ToolGateway`, all 6 tools, Tavily fixtures, mocked tool unit tests, live Supabase private artifact storage integration test passing, and live Tavily Search & Extract integration test (`npm run test:integration:tavily`) passing (`TAVILY_API_KEY` configured in `.env.local` and Vercel).
-- **Checkpoint 05 (Completed):** `CoreAgentOrchestrator`, PostgreSQL RPC lease/commit migration (`202612120004`), task analysis and automatic planning, state machine, deterministic budget guard, completion gate, database persistence modules, orchestrator unit/integration tests, and verified end-to-end live agent run (`npm run test:integration:agent-live`).
-- **Not Yet Implemented:** Dynamic Harness advanced engines (adaptive context compression, advanced loop prevention, crash recovery, resource governor, compiler), full approval execution lifecycle, Agent Studio UI, workspace/inspector UI, public agent execution API routes, and Scholarship Discovery Agent workflow.
+- **Checkpoint 05 (Completed):** `CoreAgentOrchestrator`, PostgreSQL RPC lease/commit migration (`202612120004`), task analysis and automatic planning, state machine, deterministic budget guard, completion gate, database persistence modules, and orchestrator unit/integration tests.
+- **Checkpoint 06 (Completed):** Dynamic Harness Compiler, versioned runtime configurations (`202612120005`), outer adaptation controller, Adaptive Context Engine (`C0`–`C6`), Execution Intelligence & Loop Detector, bounded replanning, Dynamic Capability Engine with `ToolGateway` enforcement, 3 trusted runtime skills, 8-scenario controlled evaluation, and verified live dynamic execution (`npm run test:integration:agent-live`).
+- **Not Yet Implemented:** Crash reconciliation, full durable background execution, full Resource Governor, full approval execution workflow, full scholarship eligibility verifier, Scholarship Discovery Agent workflow, Agent Studio UI, workspace/inspector UI, and public agent execution API routes.
 
 See [docs/BUILD_STATUS.md](docs/BUILD_STATUS.md) for detailed checkpoint tracking.
 

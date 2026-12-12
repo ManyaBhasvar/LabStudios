@@ -301,6 +301,8 @@ export interface CommitRunAdvancePayload {
     harness_config: Record<string, unknown>;
     task_state: Record<string, unknown>;
   } | null;
+  harnessConfig?: Record<string, unknown> | null;
+  harnessConfigVersion?: number | null;
 }
 
 export async function commitRunAdvanceForOwner(
@@ -325,6 +327,8 @@ export async function commitRunAdvanceForOwner(
     p_evidence: payload.evidence ?? [],
     p_events: payload.events ?? [],
     p_checkpoint: payload.checkpoint ?? null,
+    p_harness_config: payload.harnessConfig ?? null,
+    p_harness_config_version: payload.harnessConfigVersion ?? null,
   });
 
   if (error) {

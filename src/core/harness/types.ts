@@ -1,3 +1,4 @@
+import type { RuntimeHarnessConfig } from "@/core/harness/configuration";
 import type { RunRecord, RunStatus } from "@/types/run";
 
 export type ExecutionStage =
@@ -107,6 +108,31 @@ export interface PendingApprovalRequest {
   requestedAt: string;
 }
 
+export interface BlockedActionEntry {
+  fingerprint: string;
+  actionName: string;
+  stateDigest: string;
+  failureCount: number;
+  reason: string;
+  blockedAt: string;
+}
+
+export interface PendingReplanRequest {
+  trigger: string;
+  reason: string;
+  blockedActionName?: string;
+  blockedFingerprint?: string;
+  requestedAt: string;
+}
+
+export interface AdaptationHistoryEntry {
+  previousVersion: number;
+  newVersion: number;
+  trigger: string;
+  reason: string;
+  timestamp: string;
+}
+
 export interface RunTaskState {
   analysis: TaskAnalysis | null;
   plan: AgentPlan | null;
@@ -116,6 +142,17 @@ export interface RunTaskState {
   pendingApproval: PendingApprovalRequest | null;
   generatedArtifactIds: string[];
   lastCompletionRejectionReason: string | null;
+  runtimeHarnessConfig?: RuntimeHarnessConfig | null;
+  stateDigest?: string;
+  knownEvidenceHashes?: string[];
+  blockedActions?: BlockedActionEntry[];
+  consecutiveNoProgressSteps?: number;
+  consecutiveCompletionRejections?: number;
+  contextCompactionCount?: number;
+  lastActualInputTokens?: number | null;
+  replanCount?: number;
+  pendingReplan?: PendingReplanRequest | null;
+  adaptationHistory?: AdaptationHistoryEntry[];
 }
 
 export interface StartRunInput {
@@ -134,7 +171,9 @@ export interface AdvanceResult {
   run: RunRecord;
   outcome:
     | "planned"
+    | "replanned"
     | "tool_executed"
+    | "loop_blocked"
     | "awaiting_input"
     | "awaiting_approval"
     | "completion_rejected"

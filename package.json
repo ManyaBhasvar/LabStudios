@@ -19,6 +19,7 @@
     "test:integration:artifacts": "vitest run --config vitest.integration.config.mts tests/integration/artifacts.integration.test.ts",
     "test:integration:orchestrator": "vitest run --config vitest.integration.config.mts tests/integration/orchestrator.integration.test.ts",
     "test:integration:agent-live": "vitest run --config vitest.integration.config.mts tests/integration/agent-live.integration.test.ts",
+    "test:evaluation": "vitest run --config vitest.evaluation.config.mts",
     "test:e2e": "playwright test"
   },
   "dependencies": {

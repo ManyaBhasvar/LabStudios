@@ -362,11 +362,16 @@ describe("CoreAgentOrchestrator Supabase integration", () => {
         expect(events.map((e) => e.event_sequence)).toEqual(
           events.map((_, idx) => idx + 1)
         );
+        expect(events.some((e) => e.event_type === "harness_compiled")).toBe(true);
+        expect(events.some((e) => e.event_type === "harness_reconfigured")).toBe(true);
+        expect(events.some((e) => e.event_type === "toolset_changed")).toBe(true);
         expect(events.some((e) => e.event_type === "plan_created")).toBe(true);
         expect(events.some((e) => e.event_type === "completion_rejected")).toBe(
           true
         );
         expect(events.some((e) => e.event_type === "run_completed")).toBe(true);
+        const completedRunRecord = await orchestrator.getRun(run.id, ownerA);
+        expect(completedRunRecord.harness_config_version).toBeGreaterThanOrEqual(3);
         expect(checkpoints.length).toBeGreaterThanOrEqual(6);
         expect(checkpoints.at(-1)?.execution_state).toBe("completed");
         expect(evidenceRows).toHaveLength(2);

@@ -4,6 +4,7 @@ import { PrivateArtifactStorageService } from "@/lib/artifacts/storage";
 import { getAgentForOwner } from "@/lib/database/agents";
 import { getLatestCheckpointForOwner } from "@/lib/database/checkpoints";
 import { DatabaseError } from "@/lib/database/errors";
+import { listEvidenceForOwner } from "@/lib/database/evidence";
 import { listRunStepsForOwner } from "@/lib/database/run-steps";
 import {
   acquireRunLeaseForOwner,
@@ -16,7 +17,16 @@ import {
   requestRunCancellationForOwner,
 } from "@/lib/database/runs";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
+import { CapabilityEngine } from "@/core/capabilities/capability-engine";
+import { AdaptiveContextEngine } from "@/core/context/engine";
+import { AdaptationController } from "@/core/harness/adaptation-controller";
+import { compileDynamicHarness } from "@/core/harness/compiler";
 import { evaluateBasicCompletion } from "@/core/harness/completion";
+import {
+  type RuntimeHarnessConfig,
+  finalizeConfigTransition,
+  parseRuntimeHarnessConfig,
+} from "@/core/harness/configuration";
 import { handleCallToolDecision } from "@/core/harness/decision-handler";
 import { buildExecutionContextPrompt } from "@/core/harness/execution-context";
 import { generateExecutionPlan } from "@/core/harness/planner";
@@ -35,6 +45,12 @@ import type {
   StartRunInput,
   UsageCounters,
 } from "@/core/harness/types";
+import {
+  computeActionFingerprint,
+  computeExecutionStateDigest,
+} from "@/core/intelligence/action-fingerprint";
+import { LoopDetector } from "@/core/intelligence/loop-detector";
+import { replanExecution } from "@/core/intelligence/replanner";
 import { analyzeTask } from "@/core/intelligence/task-analyzer";
 import {
   checkBudgetForNextStep,
@@ -42,7 +58,20 @@ import {
   createInitialUsageCounters,
   parseUsageCounters,
 } from "@/core/resources/basic-budget";
+import { selectActiveSkills } from "@/core/skills/selector";
 import { buildRunEvent, type PendingRunEvent } from "@/core/telemetry/events";
+import {
+  buildContextBudgetWarningEvent,
+  buildContextOptimizedEvent,
+  buildHarnessCompiledEvent,
+  buildHarnessReconfiguredEvent,
+  buildLoopDetectedEvent,
+  buildPlanRevisedEvent,
+  buildRepeatedActionBlockedEvent,
+  buildReplanRequestedEvent,
+  buildSkillActivationEvent,
+  buildToolsetChangedEvent,
+} from "@/core/telemetry/harness-events";
 import { AIGateway, createDefaultAIGateway } from "@/providers/gateway";
 import {
   agentDecisionSchema,
@@ -61,6 +90,7 @@ export interface CoreAgentOrchestratorDeps {
   aiGateway?: AIGateway;
   toolGateway?: ToolGateway;
   artifactStorage?: PrivateArtifactStorageService;
+  executionMode?: "dynamic" | "basic";
 }
 
 function createInitialTaskState(): RunTaskState {
@@ -73,6 +103,16 @@ function createInitialTaskState(): RunTaskState {
     pendingApproval: null,
     generatedArtifactIds: [],
     lastCompletionRejectionReason: null,
+    runtimeHarnessConfig: null,
+    knownEvidenceHashes: [],
+    blockedActions: [],
+    consecutiveNoProgressSteps: 0,
+    consecutiveCompletionRejections: 0,
+    contextCompactionCount: 0,
+    lastActualInputTokens: null,
+    replanCount: 0,
+    pendingReplan: null,
+    adaptationHistory: [],
   };
 }
 
@@ -102,6 +142,59 @@ function parseTaskState(raw: unknown): RunTaskState {
       typeof rec.lastCompletionRejectionReason === "string"
         ? rec.lastCompletionRejectionReason
         : null,
+    runtimeHarnessConfig: parseRuntimeHarnessConfig(rec.runtimeHarnessConfig),
+    stateDigest: typeof rec.stateDigest === "string" ? rec.stateDigest : undefined,
+    knownEvidenceHashes: Array.isArray(rec.knownEvidenceHashes)
+      ? (rec.knownEvidenceHashes as string[])
+      : [],
+    blockedActions: Array.isArray(rec.blockedActions)
+      ? (rec.blockedActions as RunTaskState["blockedActions"])
+      : [],
+    consecutiveNoProgressSteps:
+      typeof rec.consecutiveNoProgressSteps === "number"
+        ? rec.consecutiveNoProgressSteps
+        : 0,
+    consecutiveCompletionRejections:
+      typeof rec.consecutiveCompletionRejections === "number"
+        ? rec.consecutiveCompletionRejections
+        : 0,
+    contextCompactionCount:
+      typeof rec.contextCompactionCount === "number"
+        ? rec.contextCompactionCount
+        : 0,
+    lastActualInputTokens:
+      typeof rec.lastActualInputTokens === "number"
+        ? rec.lastActualInputTokens
+        : null,
+    replanCount: typeof rec.replanCount === "number" ? rec.replanCount : 0,
+    pendingReplan:
+      (rec.pendingReplan as RunTaskState["pendingReplan"]) ?? null,
+    adaptationHistory: Array.isArray(rec.adaptationHistory)
+      ? (rec.adaptationHistory as RunTaskState["adaptationHistory"])
+      : [],
+  };
+}
+
+function buildConfigCommitFields(
+  activeConfig: RuntimeHarnessConfig | null,
+  fallbackHarnessConfig: Record<string, unknown>
+): {
+  checkpointHarnessConfig: Record<string, unknown>;
+  harnessConfig: Record<string, unknown> | null;
+  harnessConfigVersion: number | null;
+} {
+  if (!activeConfig) {
+    return {
+      checkpointHarnessConfig: fallbackHarnessConfig,
+      harnessConfig: null,
+      harnessConfigVersion: null,
+    };
+  }
+  const asRecord = activeConfig as unknown as Record<string, unknown>;
+  return {
+    checkpointHarnessConfig: asRecord,
+    harnessConfig: asRecord,
+    harnessConfigVersion: activeConfig.version,
   };
 }
 
@@ -125,6 +218,11 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
   private readonly aiGateway: AIGateway;
   private readonly toolGateway: ToolGateway;
   private readonly artifactStorage: PrivateArtifactStorageService;
+  private readonly executionMode: "dynamic" | "basic";
+  private readonly contextEngine = new AdaptiveContextEngine();
+  private readonly adaptationController = new AdaptationController();
+  private readonly capabilityEngine = new CapabilityEngine();
+  private readonly loopDetector = new LoopDetector();
 
   constructor(deps: CoreAgentOrchestratorDeps = {}) {
     this.client = deps.supabaseClient ?? createServerSupabaseClient();
@@ -132,6 +230,7 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
     this.toolGateway = deps.toolGateway ?? createDefaultToolGateway();
     this.artifactStorage =
       deps.artifactStorage ?? new PrivateArtifactStorageService(this.client);
+    this.executionMode = deps.executionMode ?? "dynamic";
   }
 
   async startRun(input: StartRunInput): Promise<RunRecord> {
@@ -169,15 +268,34 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
 
     const limits = clampBudgetLimits(definition.resourceConfig);
     const initialUsage = createInitialUsageCounters();
+    const initialTaskState = createInitialTaskState();
+
+    const compiledConfig =
+      this.executionMode === "dynamic"
+        ? compileDynamicHarness({
+            definition,
+            userRequest: parsedInput.userRequest,
+            taskState: initialTaskState,
+            registry,
+            limits,
+          })
+        : null;
+
+    if (compiledConfig) {
+      initialTaskState.runtimeHarnessConfig = compiledConfig;
+    }
+
     const run = await createRunForOwner(this.client, parsedInput.ownerId, {
       agent_id: agent.id,
       user_request: parsedInput.userRequest,
-      harness_config: {
-        version: 1,
-        executionMode: "automatic",
-        outputFormat: definition.outputFormat.type,
-      },
-      harness_config_version: 1,
+      harness_config: compiledConfig
+        ? (compiledConfig as unknown as Record<string, unknown>)
+        : {
+            version: 1,
+            executionMode: "automatic",
+            outputFormat: definition.outputFormat.type,
+          },
+      harness_config_version: compiledConfig ? compiledConfig.version : 1,
       execution_budgets: limits as unknown as Record<string, unknown>,
     });
 
@@ -193,13 +311,24 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
       },
     });
 
+    if (compiledConfig) {
+      const compiledEvt = buildHarnessCompiledEvent(compiledConfig);
+      await appendRunEventForOwner(this.client, parsedInput.ownerId, {
+        run_id: run.id,
+        event_sequence: 2,
+        event_type: compiledEvt.event_type,
+        message: compiledEvt.message,
+        metadata: compiledEvt.metadata,
+      });
+    }
+
     await appendCheckpointForOwner(this.client, parsedInput.ownerId, {
       run_id: run.id,
       checkpoint_sequence: 1,
       completed_step_index: 0,
       execution_state: "pending",
       harness_config: run.harness_config,
-      task_state: createInitialTaskState() as unknown as Record<string, unknown>,
+      task_state: initialTaskState as unknown as Record<string, unknown>,
     });
 
     return {
@@ -362,6 +491,7 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
     const run = lease.run;
     let committed = false;
     let latestTaskState = createInitialTaskState();
+    let latestConfig: RuntimeHarnessConfig | null = null;
     let usage = parseUsageCounters(run.usage_counters);
 
     try {
@@ -377,6 +507,26 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
       );
       const taskState = parseTaskState(latestCheckpoint?.task_state);
       latestTaskState = taskState;
+
+      const registry = this.toolGateway.getRegistry();
+      let activeConfig: RuntimeHarnessConfig | null =
+        this.executionMode === "dynamic"
+          ? (parseRuntimeHarnessConfig(taskState.runtimeHarnessConfig) ??
+            parseRuntimeHarnessConfig(run.harness_config) ??
+            compileDynamicHarness({
+              definition,
+              userRequest: run.user_request,
+              taskState,
+              registry,
+              limits,
+            }))
+          : null;
+      latestConfig = activeConfig;
+      let workingTaskState: RunTaskState = {
+        ...taskState,
+        runtimeHarnessConfig: activeConfig ?? taskState.runtimeHarnessConfig,
+      };
+      latestTaskState = workingTaskState;
 
       // 1. Stop immediately if cancellation was requested or caller aborted.
       if (run.cancellation_requested || context.abortSignal?.aborted) {
@@ -553,9 +703,10 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
         usage = addModelUsage(usage, planRes.usage, planRes.attemptCount);
 
         const plannedState: RunTaskState = {
-          ...taskState,
+          ...workingTaskState,
           analysis: analysisRes.analysis,
           plan: planRes.plan,
+          runtimeHarnessConfig: activeConfig,
         };
 
         events.push(
@@ -570,6 +721,7 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
           buildRunEvent("checkpoint_saved", "Saved initial execution plan checkpoint.")
         );
 
+        const cfgCommit = buildConfigCommitFields(activeConfig, run.harness_config);
         const plannedCommit = await commitRunAdvanceForOwner(this.client, {
           runId,
           ownerId: context.ownerId,
@@ -581,9 +733,11 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
           totalTokens: usage.totalTokens,
           totalToolCalls: usage.logicalToolCalls,
           events,
+          harnessConfig: cfgCommit.harnessConfig,
+          harnessConfigVersion: cfgCommit.harnessConfigVersion,
           checkpoint: {
             completed_step_index: usage.stepsExecuted,
-            harness_config: run.harness_config,
+            harness_config: cfgCommit.checkpointHarnessConfig,
             task_state: plannedState as unknown as Record<string, unknown>,
           },
         });
@@ -596,28 +750,262 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
         };
       }
 
-      // 5. Execution step: request one structured decision from AI Gateway.
+      // 4B. Execute pending adaptive replan in its own bounded advance cycle.
+      if (
+        this.executionMode === "dynamic" &&
+        activeConfig &&
+        workingTaskState.pendingReplan &&
+        workingTaskState.plan
+      ) {
+        const currentPlan = workingTaskState.plan;
+        const pending = workingTaskState.pendingReplan;
+        const autonomousToolIds = registry
+          .getModelToolDescriptions(definition.enabledTools)
+          .map((t) => t.name);
+
+        const replanRes = await replanExecution({
+          aiGateway: this.aiGateway,
+          definition,
+          userRequest: run.user_request,
+          currentPlan,
+          taskState: workingTaskState,
+          availableToolNames: autonomousToolIds,
+          reason: pending.reason,
+          blockedActionName: pending.blockedActionName,
+          limits,
+          usage,
+          abortSignal: context.abortSignal,
+        });
+
+        if (replanRes.usedModel) {
+          usage = addModelUsage(usage, replanRes.usage, replanRes.attemptCount);
+        }
+
+        const nextReplanState: RunTaskState = {
+          ...workingTaskState,
+          plan: replanRes.revisedPlan,
+          pendingReplan: null,
+          replanCount: (workingTaskState.replanCount ?? 0) + 1,
+          consecutiveNoProgressSteps: 0,
+        };
+
+        const evidenceForReplan = await listEvidenceForOwner(
+          this.client,
+          context.ownerId,
+          runId
+        );
+        const preAdaptAfterReplan = this.adaptationController.adaptBeforeDecision({
+          definition,
+          userRequest: run.user_request,
+          currentConfig: activeConfig,
+          taskState: nextReplanState,
+          evidenceRecords: evidenceForReplan,
+          registry,
+          limits,
+          usage,
+        });
+        activeConfig = preAdaptAfterReplan.config;
+        latestConfig = activeConfig;
+        const committedReplanState: RunTaskState = {
+          ...preAdaptAfterReplan.taskState,
+          runtimeHarnessConfig: activeConfig,
+        };
+
+        const replanEvents: PendingRunEvent[] = [
+          buildPlanRevisedEvent({
+            reason: replanRes.summary,
+            previousStepCount: currentPlan.steps.length,
+            revisedStepCount: replanRes.revisedPlan.steps.length,
+            usedModel: replanRes.usedModel,
+          }),
+          ...preAdaptAfterReplan.events,
+          buildRunEvent("checkpoint_saved", "Saved revised execution plan checkpoint."),
+        ];
+
+        const cfgCommit = buildConfigCommitFields(activeConfig, run.harness_config);
+        const replanCommit = await commitRunAdvanceForOwner(this.client, {
+          runId,
+          ownerId: context.ownerId,
+          leaseToken,
+          nextStatus: "running",
+          nextStage: "executing",
+          usageCounters: usage as unknown as Record<string, unknown>,
+          totalSteps: usage.stepsExecuted,
+          totalTokens: usage.totalTokens,
+          totalToolCalls: usage.logicalToolCalls,
+          events: replanEvents,
+          harnessConfig: cfgCommit.harnessConfig,
+          harnessConfigVersion: cfgCommit.harnessConfigVersion,
+          checkpoint: {
+            completed_step_index: usage.stepsExecuted,
+            harness_config: cfgCommit.checkpointHarnessConfig,
+            task_state: committedReplanState as unknown as Record<string, unknown>,
+          },
+        });
+        committed = true;
+        return {
+          run: replanCommit.run,
+          outcome: "replanned",
+          stepId: null,
+          message: replanRes.summary,
+        };
+      }
+
+      // 5. Execution step: evaluate adaptation triggers, assemble adaptive context, request decision.
       const currentStage: ExecutionStage = "executing";
-      const toolDescriptors = this.toolGateway
-        .getRegistry()
-        .listMetadata(definition.enabledTools);
+      const [committedSteps, evidenceRecords, existingArtifacts] = await Promise.all([
+        listRunStepsForOwner(this.client, context.ownerId, runId),
+        listEvidenceForOwner(this.client, context.ownerId, runId),
+        this.artifactStorage.listArtifactsForRun(context.ownerId, runId),
+      ]);
 
-      const { systemInstruction, userPrompt } = buildExecutionContextPrompt({
-        definition,
-        userRequest: run.user_request,
-        currentStage,
-        taskState,
-        limits,
-        usage,
-        toolDescriptors,
+      const currentStateDigest = computeExecutionStateDigest({
+        taskState: workingTaskState,
+        evidenceCount: evidenceRecords.length,
+        artifactCount: existingArtifacts.length,
       });
+      workingTaskState.stateDigest = currentStateDigest;
+      latestTaskState = workingTaskState;
 
-      const events: PendingRunEvent[] = [
+      const events: PendingRunEvent[] = [];
+
+      if (this.executionMode === "dynamic" && activeConfig) {
+        const adapted = this.adaptationController.adaptBeforeDecision({
+          definition,
+          userRequest: run.user_request,
+          currentConfig: activeConfig,
+          taskState: workingTaskState,
+          evidenceRecords,
+          registry,
+          limits,
+          usage,
+        });
+        activeConfig = adapted.config;
+        latestConfig = activeConfig;
+        workingTaskState = {
+          ...adapted.taskState,
+          runtimeHarnessConfig: activeConfig,
+        };
+        latestTaskState = workingTaskState;
+        events.push(...adapted.events);
+      }
+
+      const exposedToolIds =
+        this.executionMode === "dynamic" && activeConfig
+          ? activeConfig.activeTools
+          : definition.enabledTools;
+      const toolDescriptors = registry.listMetadata(exposedToolIds);
+
+      let systemInstruction: string;
+      let userPrompt: string;
+
+      if (this.executionMode === "dynamic" && activeConfig) {
+        const assembled = this.contextEngine.assembleContext({
+          definition,
+          userRequest: run.user_request,
+          currentStage,
+          harnessConfig: activeConfig,
+          taskState: workingTaskState,
+          limits,
+          usage,
+          activeToolDescriptors: toolDescriptors,
+          evidenceRecords,
+          previousCompactionCount: workingTaskState.contextCompactionCount ?? 0,
+          lastActualInputTokens: workingTaskState.lastActualInputTokens ?? null,
+        });
+
+        workingTaskState.contextCompactionCount =
+          assembled.healthMetrics.contextCompactionCount;
+
+        if (assembled.protectedOverflow) {
+          events.push(
+            buildContextBudgetWarningEvent({
+              estimatedTokens: assembled.healthMetrics.estimatedTokensBefore,
+              targetTokens: activeConfig.contextPolicy.targetTokens,
+              protectedOverflow: true,
+              reason: assembled.budgetWarningReason ?? "Protected context exceeds limit.",
+            }),
+            buildRunEvent(
+              "run_failed",
+              assembled.budgetWarningReason ?? "Protected context exceeds limit."
+            ),
+            buildRunEvent("checkpoint_saved", "Saved context overflow failure checkpoint.")
+          );
+          const cfgCommit = buildConfigCommitFields(activeConfig, run.harness_config);
+          const overflowRes = await commitRunAdvanceForOwner(this.client, {
+            runId,
+            ownerId: context.ownerId,
+            leaseToken,
+            nextStatus: "failed",
+            nextStage: "finalizing",
+            usageCounters: usage as unknown as Record<string, unknown>,
+            totalSteps: usage.stepsExecuted,
+            totalTokens: usage.totalTokens,
+            totalToolCalls: usage.logicalToolCalls,
+            markCompleted: true,
+            errorInfo: {
+              code: "PROTECTED_CONTEXT_OVERFLOW",
+              message:
+                assembled.budgetWarningReason ??
+                "Mandatory protected instructions exceed context ceiling.",
+            },
+            events,
+            harnessConfig: cfgCommit.harnessConfig,
+            harnessConfigVersion: cfgCommit.harnessConfigVersion,
+            checkpoint: {
+              completed_step_index: usage.stepsExecuted,
+              harness_config: cfgCommit.checkpointHarnessConfig,
+              task_state: workingTaskState as unknown as Record<string, unknown>,
+            },
+          });
+          committed = true;
+          return {
+            run: overflowRes.run,
+            outcome: "failed",
+            stepId: null,
+            message:
+              assembled.budgetWarningReason ??
+              "Protected context exceeds hard token limit.",
+          };
+        }
+
+        if (assembled.optimized) {
+          events.push(buildContextOptimizedEvent(assembled.healthMetrics));
+        }
+        if (assembled.budgetWarningReason) {
+          events.push(
+            buildContextBudgetWarningEvent({
+              estimatedTokens: assembled.healthMetrics.estimatedTokensAfter,
+              targetTokens: activeConfig.contextPolicy.targetTokens,
+              protectedOverflow: false,
+              reason: assembled.budgetWarningReason,
+            })
+          );
+        }
+
+        systemInstruction = assembled.systemInstruction;
+        userPrompt = assembled.userPrompt;
+      } else {
+        const basicPrompt = buildExecutionContextPrompt({
+          definition,
+          userRequest: run.user_request,
+          currentStage,
+          taskState: workingTaskState,
+          limits,
+          usage,
+          toolDescriptors,
+        });
+        systemInstruction = basicPrompt.systemInstruction;
+        userPrompt = basicPrompt.userPrompt;
+      }
+
+      events.push(
         buildRunEvent("model_requested", "Requesting next structured decision.", {
           stage: currentStage,
           stepIndex: usage.stepsExecuted + 1,
-        }),
-      ];
+          harnessVersion: activeConfig?.version ?? 1,
+        })
+      );
 
       const decisionResponse = await this.aiGateway.generateStructured<AgentDecision>({
         modelId: definition.modelConfig.modelId,
@@ -637,6 +1025,9 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
         decisionResponse.usage,
         decisionResponse.attemptCount
       );
+      workingTaskState.lastActualInputTokens =
+        decisionResponse.usage?.inputTokens ?? workingTaskState.lastActualInputTokens ?? null;
+      latestTaskState = workingTaskState;
       const decision = decisionResponse.data;
 
       events.push(
@@ -735,17 +1126,14 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
 
       // 6B. Handle finish (proposed completion -> Completion Gate)
       if (decision.type === "finish") {
-        const [steps, artifacts] = await Promise.all([
-          listRunStepsForOwner(this.client, context.ownerId, runId),
-          this.artifactStorage.listArtifactsForRun(context.ownerId, runId),
-        ]);
-
         const completion = evaluateBasicCompletion({
           definition,
-          taskState,
-          artifacts,
-          steps,
+          taskState: workingTaskState,
+          artifacts: existingArtifacts,
+          steps: committedSteps,
         });
+
+        const cfgCommit = buildConfigCommitFields(activeConfig, run.harness_config);
 
         if (completion.passed) {
           events.push(
@@ -767,12 +1155,15 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
             totalToolCalls: usage.logicalToolCalls,
             markCompleted: true,
             events,
+            harnessConfig: cfgCommit.harnessConfig,
+            harnessConfigVersion: cfgCommit.harnessConfigVersion,
             checkpoint: {
               completed_step_index: usage.stepsExecuted,
-              harness_config: run.harness_config,
+              harness_config: cfgCommit.checkpointHarnessConfig,
               task_state: {
-                ...taskState,
+                ...workingTaskState,
                 lastCompletionRejectionReason: null,
+                consecutiveCompletionRejections: 0,
               } as unknown as Record<string, unknown>,
             },
           });
@@ -791,16 +1182,61 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
           stepsExecuted: usage.stepsExecuted + 1,
         };
         const rejectionReason = completion.reasons.join(" ");
-        const nextTaskState: RunTaskState = {
-          ...taskState,
+        const nextRejectionCount =
+          (workingTaskState.consecutiveCompletionRejections ?? 0) + 1;
+        let nextTaskState: RunTaskState = {
+          ...workingTaskState,
           lastCompletionRejectionReason: rejectionReason,
+          consecutiveCompletionRejections: nextRejectionCount,
+          consecutiveNoProgressSteps:
+            (workingTaskState.consecutiveNoProgressSteps ?? 0) + 1,
         };
         events.push(
           buildRunEvent(
             "completion_rejected",
             `Proposed completion rejected: ${rejectionReason}`,
-            { reasons: completion.reasons }
-          ),
+            { reasons: completion.reasons, consecutiveRejections: nextRejectionCount }
+          )
+        );
+
+        if (this.executionMode === "dynamic" && activeConfig) {
+          const compLoop = this.loopDetector.evaluateCompletionLoop({
+            taskState: nextTaskState,
+          });
+          if (compLoop.isLoop) {
+            events.push(
+              buildLoopDetectedEvent({
+                kind: "repeated_completion_rejection",
+                actionName: "finish",
+                fingerprint: compLoop.fingerprint,
+                occurrences: compLoop.occurrences,
+                reason: compLoop.reason ?? "Repeated unsupported finish proposals.",
+              })
+            );
+            if (
+              activeConfig.adaptationPolicy.replanningEnabled &&
+              (nextTaskState.replanCount ?? 0) <
+                activeConfig.adaptationPolicy.maxReplansPerRun
+            ) {
+              nextTaskState = {
+                ...nextTaskState,
+                pendingReplan: {
+                  trigger: "NO_MEANINGFUL_PROGRESS",
+                  reason: rejectionReason,
+                  requestedAt: new Date().toISOString(),
+                },
+              };
+              events.push(
+                buildReplanRequestedEvent({
+                  trigger: "NO_MEANINGFUL_PROGRESS",
+                  reason: rejectionReason,
+                })
+              );
+            }
+          }
+        }
+
+        events.push(
           buildRunEvent("checkpoint_saved", "Saved checkpoint after completion rejection.")
         );
 
@@ -815,9 +1251,11 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
           totalTokens: usage.totalTokens,
           totalToolCalls: usage.logicalToolCalls,
           events,
+          harnessConfig: cfgCommit.harnessConfig,
+          harnessConfigVersion: cfgCommit.harnessConfigVersion,
           checkpoint: {
             completed_step_index: usage.stepsExecuted,
-            harness_config: run.harness_config,
+            harness_config: cfgCommit.checkpointHarnessConfig,
             task_state: nextTaskState as unknown as Record<string, unknown>,
           },
         });
@@ -914,12 +1352,273 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
         }
       }
 
+      const actionFingerprint = computeActionFingerprint(
+        resolvedDecision.toolName,
+        resolvedDecision.arguments
+      );
+
+      // 6C-1. Dynamic capability expansion check when authorized enabled tool is outside activeTools
+      if (
+        this.executionMode === "dynamic" &&
+        activeConfig &&
+        !activeConfig.activeTools.includes(
+          resolvedDecision.toolName as (typeof activeConfig.activeTools)[number]
+        )
+      ) {
+        const expansion = this.capabilityEngine.evaluateToolExpansion({
+          requestedToolId: resolvedDecision.toolName,
+          currentActiveTools: activeConfig.activeTools,
+          definition,
+          registry,
+        });
+        if (expansion.allowed) {
+          const nextSkills = selectActiveSkills({
+            definition,
+            userRequest: run.user_request,
+            executionStage: activeConfig.executionStage,
+            activeTools: expansion.expandedTools,
+          });
+          const { nextConfig, diff } = finalizeConfigTransition({
+            previous: activeConfig,
+            candidateWithoutVersionBump: {
+              executionMode: "automatic",
+              strategy: activeConfig.strategy,
+              executionStage: activeConfig.executionStage,
+              activeTools: expansion.expandedTools,
+              activeSkills: nextSkills,
+              contextPolicy: activeConfig.contextPolicy,
+              verificationRequirements: activeConfig.verificationRequirements,
+              adaptationPolicy: activeConfig.adaptationPolicy,
+              protectedInvariants: activeConfig.protectedInvariants,
+            },
+            definition,
+            userRequest: run.user_request,
+          });
+          if (diff.changed) {
+            const prevCfg = activeConfig;
+            activeConfig = nextConfig;
+            latestConfig = nextConfig;
+            workingTaskState = {
+              ...workingTaskState,
+              runtimeHarnessConfig: activeConfig,
+              adaptationHistory: [
+                ...(workingTaskState.adaptationHistory ?? []).slice(-19),
+                {
+                  previousVersion: prevCfg.version,
+                  newVersion: nextConfig.version,
+                  trigger: "MISSING_CONTEXT",
+                  reason: expansion.reason,
+                  timestamp: new Date().toISOString(),
+                },
+              ],
+            };
+            latestTaskState = workingTaskState;
+            events.push(
+              buildHarnessReconfiguredEvent({
+                previousVersion: prevCfg.version,
+                newVersion: nextConfig.version,
+                trigger: "MISSING_CONTEXT",
+                changes: diff.diffs,
+                reason: expansion.reason,
+              }),
+              buildToolsetChangedEvent({
+                previousTools: prevCfg.activeTools,
+                newTools: nextConfig.activeTools,
+                trigger: "MISSING_CONTEXT",
+                reason: expansion.reason,
+              })
+            );
+            if (diff.diffs.activeSkills) {
+              const prevSet = new Set(prevCfg.activeSkills);
+              for (const s of nextConfig.activeSkills) {
+                if (!prevSet.has(s)) {
+                  events.push(
+                    buildSkillActivationEvent({
+                      action: "activated",
+                      skillId: s,
+                      trigger: "SKILL_REQUIRED",
+                    })
+                  );
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // 6C-2. Execution Intelligence Loop Detection guard BEFORE invoking ToolGateway
+      if (
+        this.executionMode === "dynamic" &&
+        activeConfig &&
+        activeConfig.adaptationPolicy.loopDetectionEnabled
+      ) {
+        const loopVerdict = this.loopDetector.evaluateProposedToolCall({
+          toolName: resolvedDecision.toolName,
+          argumentsObj: resolvedDecision.arguments,
+          currentStateDigest,
+          taskState: workingTaskState,
+          committedSteps,
+          maxSameActionFailures:
+            activeConfig.adaptationPolicy.maxSameActionFailures,
+        });
+
+        if (loopVerdict.isLoop) {
+          usage = {
+            ...usage,
+            stepsExecuted: usage.stepsExecuted + 1,
+          };
+          const loopReason =
+            loopVerdict.reason ??
+            `Blocked repetitive action "${resolvedDecision.toolName}".`;
+          const blockedList = this.loopDetector.recordBlockedAction({
+            existing: workingTaskState.blockedActions,
+            fingerprint: loopVerdict.fingerprint,
+            actionName: resolvedDecision.toolName,
+            stateDigest: currentStateDigest,
+            failureCount: loopVerdict.occurrences,
+            reason: loopReason,
+          });
+
+          events.push(
+            buildLoopDetectedEvent({
+              kind: loopVerdict.kind ?? "repeated_failed_action",
+              actionName: resolvedDecision.toolName,
+              fingerprint: loopVerdict.fingerprint,
+              occurrences: loopVerdict.occurrences,
+              reason: loopReason,
+            }),
+            buildRepeatedActionBlockedEvent({
+              actionName: resolvedDecision.toolName,
+              fingerprint: loopVerdict.fingerprint,
+              reason: loopReason,
+            })
+          );
+
+          const canReplan =
+            activeConfig.adaptationPolicy.replanningEnabled &&
+            (workingTaskState.replanCount ?? 0) <
+              activeConfig.adaptationPolicy.maxReplansPerRun;
+
+          if (canReplan) {
+            const loopState: RunTaskState = {
+              ...workingTaskState,
+              blockedActions: blockedList,
+              pendingReplan: {
+                trigger: "REPEATED_FAILED_ACTION",
+                reason: loopReason,
+                blockedActionName: resolvedDecision.toolName,
+                blockedFingerprint: loopVerdict.fingerprint,
+                requestedAt: new Date().toISOString(),
+              },
+            };
+            events.push(
+              buildReplanRequestedEvent({
+                trigger: "REPEATED_FAILED_ACTION",
+                reason: loopReason,
+              }),
+              buildRunEvent("checkpoint_saved", "Saved checkpoint after loop block.")
+            );
+
+            const cfgCommit = buildConfigCommitFields(activeConfig, run.harness_config);
+            const blockedCommit = await commitRunAdvanceForOwner(this.client, {
+              runId,
+              ownerId: context.ownerId,
+              leaseToken,
+              nextStatus: "running",
+              nextStage: "evaluating",
+              usageCounters: usage as unknown as Record<string, unknown>,
+              totalSteps: usage.stepsExecuted,
+              totalTokens: usage.totalTokens,
+              totalToolCalls: usage.logicalToolCalls,
+              step: {
+                action_name: resolvedDecision.toolName,
+                action_fingerprint: loopVerdict.fingerprint,
+                status: "skipped",
+                input_payload: resolvedDecision.arguments,
+                output_payload: null,
+                failure_info: {
+                  code: "LOOP_BLOCKED",
+                  message: loopReason,
+                },
+              },
+              events,
+              harnessConfig: cfgCommit.harnessConfig,
+              harnessConfigVersion: cfgCommit.harnessConfigVersion,
+              checkpoint: {
+                completed_step_index: usage.stepsExecuted,
+                harness_config: cfgCommit.checkpointHarnessConfig,
+                task_state: loopState as unknown as Record<string, unknown>,
+              },
+            });
+            committed = true;
+            return {
+              run: blockedCommit.run,
+              outcome: "loop_blocked",
+              stepId: blockedCommit.stepId,
+              message: loopReason,
+            };
+          }
+
+          const hasUsefulWork =
+            workingTaskState.generatedArtifactIds.length > 0 ||
+            workingTaskState.observations.some((o) => o.status === "completed");
+          const terminalStatus: RunStatus = hasUsefulWork
+            ? "partially_completed"
+            : "failed";
+          events.push(
+            buildRunEvent(
+              terminalStatus === "partially_completed"
+                ? "run_partially_completed"
+                : "run_failed",
+              `Run stopped safely as ${terminalStatus}: ${loopReason}`
+            ),
+            buildRunEvent("checkpoint_saved", "Saved terminal checkpoint after loop guard.")
+          );
+          const cfgCommit = buildConfigCommitFields(activeConfig, run.harness_config);
+          const stopCommit = await commitRunAdvanceForOwner(this.client, {
+            runId,
+            ownerId: context.ownerId,
+            leaseToken,
+            nextStatus: terminalStatus,
+            nextStage: "finalizing",
+            usageCounters: usage as unknown as Record<string, unknown>,
+            totalSteps: usage.stepsExecuted,
+            totalTokens: usage.totalTokens,
+            totalToolCalls: usage.logicalToolCalls,
+            markCompleted: true,
+            errorInfo: { code: "LOOP_BLOCKED", message: loopReason },
+            events,
+            harnessConfig: cfgCommit.harnessConfig,
+            harnessConfigVersion: cfgCommit.harnessConfigVersion,
+            checkpoint: {
+              completed_step_index: usage.stepsExecuted,
+              harness_config: cfgCommit.checkpointHarnessConfig,
+              task_state: {
+                ...workingTaskState,
+                blockedActions: blockedList,
+              } as unknown as Record<string, unknown>,
+            },
+          });
+          committed = true;
+          return {
+            run: stopCommit.run,
+            outcome: terminalStatus,
+            stepId: null,
+            message: loopReason,
+          };
+        }
+      }
+
       const toolOutcome = await handleCallToolDecision({
         decision: resolvedDecision,
         ownerId: context.ownerId,
         runId,
         stepSequence: nextStepSeq,
         definition,
+        activeTools:
+          this.executionMode === "dynamic" && activeConfig
+            ? activeConfig.activeTools
+            : undefined,
         currentStage,
         limits,
         usage,
@@ -929,8 +1628,8 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
 
       if (toolOutcome.kind === "budget_exceeded") {
         const hasUsefulWork =
-          taskState.generatedArtifactIds.length > 0 ||
-          taskState.observations.some((o) => o.status === "completed");
+          workingTaskState.generatedArtifactIds.length > 0 ||
+          workingTaskState.observations.some((o) => o.status === "completed");
         const terminalStatus: RunStatus = hasUsefulWork
           ? "partially_completed"
           : "failed";
@@ -949,6 +1648,7 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
           buildRunEvent("checkpoint_saved", "Terminal checkpoint saved.")
         );
 
+        const cfgCommit = buildConfigCommitFields(activeConfig, run.harness_config);
         const res = await commitRunAdvanceForOwner(this.client, {
           runId,
           ownerId: context.ownerId,
@@ -965,10 +1665,12 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
             message: toolOutcome.budgetReason ?? "Resource budget exceeded.",
           },
           events,
+          harnessConfig: cfgCommit.harnessConfig,
+          harnessConfigVersion: cfgCommit.harnessConfigVersion,
           checkpoint: {
             completed_step_index: usage.stepsExecuted,
-            harness_config: run.harness_config,
-            task_state: taskState as unknown as Record<string, unknown>,
+            harness_config: cfgCommit.checkpointHarnessConfig,
+            task_state: workingTaskState as unknown as Record<string, unknown>,
           },
         });
         committed = true;
@@ -982,7 +1684,7 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
 
       if (toolOutcome.kind === "approval_required") {
         const nextTaskState: RunTaskState = {
-          ...taskState,
+          ...workingTaskState,
           pendingApproval: {
             toolId: decision.toolName,
             targetResource: String(
@@ -992,10 +1694,10 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
             requestedAt: new Date().toISOString(),
           },
           observations: toolOutcome.observation
-            ? [...taskState.observations, toolOutcome.observation].slice(
+            ? [...workingTaskState.observations, toolOutcome.observation].slice(
                 -MAX_STORED_OBSERVATIONS
               )
-            : taskState.observations,
+            : workingTaskState.observations,
         };
         events.push(
           buildRunEvent(
@@ -1006,6 +1708,7 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
           buildRunEvent("checkpoint_saved", "Saved awaiting_approval checkpoint.")
         );
 
+        const cfgCommit = buildConfigCommitFields(activeConfig, run.harness_config);
         const res = await commitRunAdvanceForOwner(this.client, {
           runId,
           ownerId: context.ownerId,
@@ -1018,7 +1721,7 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
           totalToolCalls: usage.logicalToolCalls,
           step: {
             action_name: decision.toolName,
-            action_fingerprint: `${decision.toolName}:${nextStepSeq}`,
+            action_fingerprint: actionFingerprint,
             status: "skipped",
             input_payload: decision.arguments,
             output_payload: null,
@@ -1028,9 +1731,11 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
             },
           },
           events,
+          harnessConfig: cfgCommit.harnessConfig,
+          harnessConfigVersion: cfgCommit.harnessConfigVersion,
           checkpoint: {
             completed_step_index: usage.stepsExecuted,
-            harness_config: run.harness_config,
+            harness_config: cfgCommit.checkpointHarnessConfig,
             task_state: nextTaskState as unknown as Record<string, unknown>,
           },
         });
@@ -1052,39 +1757,47 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
         logicalToolCalls: usage.logicalToolCalls + 1,
         toolAttempts: usage.toolAttempts + toolResult.attemptCount,
         searchesUsed:
-          usage.searchesUsed + (decision.toolName === "web_search" ? 1 : 0),
+          usage.searchesUsed + (resolvedDecision.toolName === "web_search" ? 1 : 0),
         webpageReadsUsed:
-          usage.webpageReadsUsed + (decision.toolName === "read_webpage" ? 1 : 0),
+          usage.webpageReadsUsed +
+          (resolvedDecision.toolName === "read_webpage" ? 1 : 0),
         cumulativeToolDurationMs:
           usage.cumulativeToolDurationMs + toolResult.durationMs,
       };
 
       const nextArtifacts = toolOutcome.artifactId
         ? Array.from(
-            new Set([...taskState.generatedArtifactIds, toolOutcome.artifactId])
+            new Set([
+              ...workingTaskState.generatedArtifactIds,
+              toolOutcome.artifactId,
+            ])
           )
-        : taskState.generatedArtifactIds;
+        : workingTaskState.generatedArtifactIds;
 
-      const nextTaskState: RunTaskState = {
-        ...taskState,
+      let nextTaskState: RunTaskState = {
+        ...workingTaskState,
         generatedArtifactIds: nextArtifacts,
         lastCompletionRejectionReason: succeeded
           ? null
-          : taskState.lastCompletionRejectionReason,
+          : workingTaskState.lastCompletionRejectionReason,
+        consecutiveCompletionRejections: succeeded
+          ? 0
+          : workingTaskState.consecutiveCompletionRejections ?? 0,
         observations: toolOutcome.observation
-          ? [...taskState.observations, toolOutcome.observation].slice(
+          ? [...workingTaskState.observations, toolOutcome.observation].slice(
               -MAX_STORED_OBSERVATIONS
             )
-          : taskState.observations,
+          : workingTaskState.observations,
       };
 
       if (succeeded) {
         events.push(
           buildRunEvent(
             "tool_completed",
-            toolOutcome.observation?.summary ?? `Tool "${decision.toolName}" completed.`,
+            toolOutcome.observation?.summary ??
+              `Tool "${resolvedDecision.toolName}" completed.`,
             {
-              toolName: decision.toolName,
+              toolName: resolvedDecision.toolName,
               durationMs: toolResult.durationMs,
               attemptCount: toolResult.attemptCount,
               artifactId: toolOutcome.artifactId ?? null,
@@ -1095,9 +1808,10 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
         events.push(
           buildRunEvent(
             "tool_failed",
-            toolOutcome.observation?.summary ?? `Tool "${decision.toolName}" failed.`,
+            toolOutcome.observation?.summary ??
+              `Tool "${resolvedDecision.toolName}" failed.`,
             {
-              toolName: decision.toolName,
+              toolName: resolvedDecision.toolName,
               errorCode: toolResult.error?.code ?? "UNKNOWN_TOOL_ERROR",
               durationMs: toolResult.durationMs,
               attemptCount: toolResult.attemptCount,
@@ -1110,32 +1824,90 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
         events.push(
           buildRunEvent(
             "evidence_recorded",
-            `Recorded ${toolOutcome.evidenceRows.length} observation reference(s) from "${decision.toolName}".`,
+            `Recorded ${toolOutcome.evidenceRows.length} observation reference(s) from "${resolvedDecision.toolName}".`,
             {
               count: toolOutcome.evidenceRows.length,
-              toolName: decision.toolName,
+              toolName: resolvedDecision.toolName,
             }
           )
         );
+      }
+
+      let nextStatusAfterStep: RunStatus = "running";
+      let nextStageAfterStep: string = "executing";
+      let markStepTerminal = false;
+      let terminalErrorInfo: Record<string, unknown> | null = null;
+
+      if (this.executionMode === "dynamic" && activeConfig) {
+        const nextDigest = computeExecutionStateDigest({
+          taskState: nextTaskState,
+          evidenceCount: evidenceRecords.length + toolOutcome.evidenceRows.length,
+          artifactCount: nextArtifacts.length,
+        });
+        nextTaskState.stateDigest = nextDigest;
+
+        const postStep = this.adaptationController.evaluateAfterToolStep({
+          actionName: resolvedDecision.toolName,
+          argumentsObj: resolvedDecision.arguments,
+          succeeded,
+          errorCode: toolResult.error?.code ?? null,
+          artifactCreated: Boolean(toolOutcome.artifactId),
+          newEvidenceRows: toolOutcome.evidenceRows,
+          stateDigestAfterStep: nextDigest,
+          taskStateAfterStep: nextTaskState,
+          committedSteps,
+          config: activeConfig,
+        });
+        nextTaskState = {
+          ...postStep.nextTaskState,
+          runtimeHarnessConfig: activeConfig,
+        };
+        events.push(...postStep.events);
+
+        if (postStep.shouldStopAsUnrecoverable) {
+          const hasUsefulWork =
+            nextArtifacts.length > 0 ||
+            nextTaskState.observations.some((o) => o.status === "completed");
+          nextStatusAfterStep = hasUsefulWork ? "partially_completed" : "failed";
+          nextStageAfterStep = "finalizing";
+          markStepTerminal = true;
+          terminalErrorInfo = {
+            code: "UNRECOVERABLE_LOOP",
+            message:
+              postStep.unrecoverableReason ??
+              "Unrecoverable repeated failures exhausted replanning budget.",
+          };
+          events.push(
+            buildRunEvent(
+              nextStatusAfterStep === "partially_completed"
+                ? "run_partially_completed"
+                : "run_failed",
+              postStep.unrecoverableReason ?? "Run stopped after exhausting recovery."
+            )
+          );
+        }
       }
 
       events.push(
         buildRunEvent("checkpoint_saved", `Saved checkpoint at step ${usage.stepsExecuted}.`)
       );
 
+      const cfgCommit = buildConfigCommitFields(activeConfig, run.harness_config);
       const commitRes = await commitRunAdvanceForOwner(this.client, {
         runId,
         ownerId: context.ownerId,
         leaseToken,
-        nextStatus: "running",
-        nextStage: "executing",
+        nextStatus: nextStatusAfterStep,
+        nextStage: nextStageAfterStep,
         usageCounters: usage as unknown as Record<string, unknown>,
         totalSteps: usage.stepsExecuted,
         totalTokens: usage.totalTokens,
         totalToolCalls: usage.logicalToolCalls,
+        markCompleted: markStepTerminal,
+        errorInfo: terminalErrorInfo,
         step: {
           action_name: resolvedDecision.toolName,
-          action_fingerprint: `${resolvedDecision.toolName}:${nextStepSeq}`,
+          action_fingerprint: actionFingerprint,
           status: succeeded ? "completed" : "failed",
           input_payload: resolvedDecision.arguments,
           output_payload: succeeded
@@ -1150,9 +1922,11 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
         },
         evidence: toolOutcome.evidenceRows,
         events,
+        harnessConfig: cfgCommit.harnessConfig,
+        harnessConfigVersion: cfgCommit.harnessConfigVersion,
         checkpoint: {
           completed_step_index: usage.stepsExecuted,
-          harness_config: run.harness_config,
+          harness_config: cfgCommit.checkpointHarnessConfig,
           task_state: nextTaskState as unknown as Record<string, unknown>,
         },
       });
@@ -1160,7 +1934,9 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
 
       return {
         run: commitRes.run,
-        outcome: "tool_executed",
+        outcome: markStepTerminal
+          ? (nextStatusAfterStep as AdvanceResult["outcome"])
+          : "tool_executed",
         stepId: commitRes.stepId,
         message: toolOutcome.observation?.summary ?? "Tool executed.",
       };
@@ -1170,6 +1946,7 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
         try {
           const safeMessage =
             error instanceof Error ? error.message.slice(0, 300) : "Orchestrator advance error.";
+          const cfgCommit = buildConfigCommitFields(latestConfig, run.harness_config);
           await commitRunAdvanceForOwner(this.client, {
             runId,
             ownerId: context.ownerId,
@@ -1186,9 +1963,11 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
               buildRunEvent("run_failed", safeMessage),
               buildRunEvent("checkpoint_saved", "Saved failure checkpoint."),
             ],
+            harnessConfig: cfgCommit.harnessConfig,
+            harnessConfigVersion: cfgCommit.harnessConfigVersion,
             checkpoint: {
               completed_step_index: usage.stepsExecuted,
-              harness_config: run.harness_config,
+              harness_config: cfgCommit.checkpointHarnessConfig,
               task_state: latestTaskState as unknown as Record<string, unknown>,
             },
           });

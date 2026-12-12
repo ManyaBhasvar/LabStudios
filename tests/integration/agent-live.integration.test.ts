@@ -129,6 +129,23 @@ describe("CoreAgentOrchestrator live end-to-end agent execution", () => {
         }
 
         const toolsCalled = steps.map((s) => `${s.action_name}:${s.status}`);
+        const harnessEvents = events
+          .filter((e) =>
+            [
+              "harness_compiled",
+              "harness_reconfigured",
+              "toolset_changed",
+              "skill_activated",
+              "skill_deactivated",
+              "context_optimized",
+              "loop_detected",
+              "plan_revised",
+            ].includes(e.event_type)
+          )
+          .map((e) => e.event_type);
+        const contextMetrics = events
+          .filter((e) => e.event_type === "context_optimized")
+          .map((e) => e.metadata);
         console.info(
           "[agent-live] Execution summary:",
           JSON.stringify({
@@ -136,6 +153,10 @@ describe("CoreAgentOrchestrator live end-to-end agent execution", () => {
             durationMs: Date.now() - startedAt,
             totalSteps: run.total_steps,
             totalTokens: run.total_tokens,
+            harnessVersion: run.harness_config_version,
+            finalHarnessConfig: run.harness_config,
+            harnessEvents,
+            contextMetrics,
             toolsCalled,
             evidenceCount: evidenceRows.length,
             artifactCount: artifacts.length,
@@ -144,11 +165,15 @@ describe("CoreAgentOrchestrator live end-to-end agent execution", () => {
         );
 
         expect(run.status).toBe("completed");
+        expect(run.harness_config_version).toBeGreaterThanOrEqual(2);
         expect(steps.some((s) => s.action_name === "generate_spreadsheet" && s.status === "completed")).toBe(true);
         expect(artifacts.length).toBeGreaterThanOrEqual(1);
         expect(events.map((e) => e.event_sequence)).toEqual(
           events.map((_, idx) => idx + 1)
         );
+        expect(events.some((e) => e.event_type === "harness_compiled")).toBe(true);
+        expect(events.some((e) => e.event_type === "harness_reconfigured")).toBe(true);
+        expect(events.some((e) => e.event_type === "toolset_changed")).toBe(true);
         expect(events.some((e) => e.event_type === "plan_created")).toBe(true);
         expect(events.some((e) => e.event_type === "run_completed")).toBe(true);
 

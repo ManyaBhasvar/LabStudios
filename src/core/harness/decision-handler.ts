@@ -17,6 +17,7 @@ export interface HandleCallToolParams {
   runId: string;
   stepSequence: number;
   definition: AgentDefinition;
+  activeTools?: readonly string[];
   currentStage: ExecutionStage;
   limits: BudgetLimits;
   usage: UsageCounters;
@@ -140,6 +141,7 @@ export async function handleCallToolDecision(
     runId,
     stepSequence,
     definition,
+    activeTools,
     currentStage,
     limits,
     usage,
@@ -178,13 +180,18 @@ export async function handleCallToolDecision(
     };
   }
 
+  // Intersect immutable enabledTools with active harness tools so ToolGateway enforces capability boundaries.
+  const effectiveEnabledTools = activeTools
+    ? definition.enabledTools.filter((toolId) => activeTools.includes(toolId))
+    : definition.enabledTools;
+
   const invocationId = `${runId}-step-${stepSequence}`;
   const result = await toolGateway.execute(decision.toolName, decision.arguments, {
     ownerId,
     runId,
     agentConfig: {
       agentId: definition.id,
-      enabledTools: definition.enabledTools,
+      enabledTools: effectiveEnabledTools,
       permissions: definition.permissions as unknown as Record<string, unknown>,
       instructions: definition.instructions,
       knowledgeContext: definition.knowledgeContext,

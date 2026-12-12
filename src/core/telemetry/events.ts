@@ -22,6 +22,21 @@ export const RUN_EVENT_TYPES = [
   "run_completed",
   "run_partially_completed",
   "run_failed",
+  // Checkpoint 06 Dynamic Harness Adaptation & Intelligence Events
+  "harness_compiled",
+  "harness_reconfigured",
+  "context_optimized",
+  "context_budget_warning",
+  "skill_activated",
+  "skill_deactivated",
+  "toolset_changed",
+  "repeated_action_blocked",
+  "loop_detected",
+  "progress_stalled",
+  "replan_requested",
+  "plan_revised",
+  "adaptation_applied",
+  "adaptation_failed",
 ] as const;
 
 export type RunEventType = (typeof RUN_EVENT_TYPES)[number];

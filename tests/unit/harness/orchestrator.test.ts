@@ -410,6 +410,15 @@ function buildFakeSupabaseClient(store: InMemorySupabaseStore): SupabaseClient {
 
           run.status = args.p_next_status as RunStatus;
           run.current_stage = String(args.p_next_stage);
+          if (args.p_harness_config) {
+            run.harness_config = args.p_harness_config as Record<string, unknown>;
+          }
+          if (
+            args.p_harness_config_version !== null &&
+            args.p_harness_config_version !== undefined
+          ) {
+            run.harness_config_version = Number(args.p_harness_config_version);
+          }
           if (args.p_usage_counters) {
             run.usage_counters = args.p_usage_counters as Record<string, unknown>;
           }
@@ -1008,5 +1017,249 @@ describe("CoreAgentOrchestrator", () => {
     });
     expect(aborted.outcome).toBe("stopped");
     expect(aborted.run.status).toBe("stopped");
+  });
+
+  it("persists runtime harness versions (V1 -> V2 -> V3) and emits context_optimized on oversized webpage output", async () => {
+    const store = new InMemorySupabaseStore();
+    const agent = store.seedAgent({
+      enabled_tools: ["read_knowledge", "web_search", "read_webpage", "generate_report"],
+      output_format: { type: "markdown" },
+    });
+
+    const oversizedPageText = "Course Header Nav Bar Footer ".repeat(260) +
+      " JavaScript Beginner Course details: completely free with exercises.";
+
+    const client = store.asSupabaseClient();
+    const { gateway: aiGateway } = createScriptedAIGateway([
+      {
+        type: "call_tool",
+        toolName: "web_search",
+        arguments: { query: "beginner js", maxResults: 3 },
+        summary: "Search for JS courses",
+      },
+      {
+        type: "call_tool",
+        toolName: "read_webpage",
+        arguments: { url: "https://example.org/js" },
+        summary: "Read discovered JS course page",
+      },
+      {
+        type: "call_tool",
+        toolName: "generate_report",
+        arguments: {
+          filename: "js-report.md",
+          title: "JS Course Guide",
+          sections: [
+            { heading: "Summary", content: "Free beginner JS course verified." },
+          ],
+        },
+        summary: "Create final report",
+      },
+      {
+        type: "finish",
+        summary: "Completed with dynamic adaptation and context compaction.",
+      },
+    ]);
+
+    const toolGateway = createDefaultToolGateway({
+      webSearch: {
+        env: { TAVILY_API_KEY: "tvly-test" },
+        fetchFn: async () =>
+          new Response(
+            JSON.stringify({
+              query: "beginner js",
+              results: [
+                {
+                  title: "JS Course",
+                  url: "https://example.org/js",
+                  content: "Free course",
+                  score: 0.9,
+                },
+              ],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          ),
+      },
+      webpageReader: {
+        env: { TAVILY_API_KEY: "tvly-test" },
+        fetchFn: async () =>
+          new Response(
+            JSON.stringify({
+              results: [{ url: "https://example.org/js", raw_content: oversizedPageText }],
+              failed_results: [],
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          ),
+      },
+      reportGenerator: {
+        storageFactory: () => ({
+          async saveArtifact(params) {
+            const path = `${params.ownerId}/${params.runId}/${params.invocationId}-${params.filename}`;
+            store.storage.set(path, new Uint8Array(params.bytes));
+            const rec: ArtifactRecord = {
+              id: crypto.randomUUID(),
+              owner_id: params.ownerId,
+              run_id: params.runId,
+              file_name: params.filename,
+              file_format: params.fileFormat,
+              mime_type: params.mimeType,
+              storage_reference: path,
+              file_size: params.bytes.byteLength,
+              status: "ready",
+              created_at: new Date().toISOString(),
+            };
+            store.artifacts.push(rec);
+            return rec;
+          },
+          async getArtifactMetadata() {
+            return null;
+          },
+          async downloadArtifact() {
+            throw new Error("Unused");
+          },
+        }),
+      },
+    });
+
+    const orchestrator = new CoreAgentOrchestrator({
+      supabaseClient: client,
+      aiGateway,
+      toolGateway,
+    });
+
+    const run = await orchestrator.startRun({
+      ownerId: OWNER_A,
+      agentId: agent.id,
+      userRequest: "Research a beginner JavaScript course and write a report.",
+    });
+
+    expect(run.harness_config_version).toBe(1);
+    expect(store.run_events.some((e) => e.event_type === "harness_compiled")).toBe(true);
+
+    await orchestrator.advanceRun(run.id, { ownerId: OWNER_A }); // plan
+    await orchestrator.advanceRun(run.id, { ownerId: OWNER_A }); // web_search
+    const extractRes = await orchestrator.advanceRun(run.id, { ownerId: OWNER_A }); // adapts V1->V2, read_webpage
+    expect(extractRes.run.harness_config_version).toBe(2);
+
+    const synthRes = await orchestrator.advanceRun(run.id, { ownerId: OWNER_A }); // adapts V2->V3, compacts oversized extract, generate_report
+    expect(synthRes.run.harness_config_version).toBe(3);
+
+    const doneRes = await orchestrator.advanceRun(run.id, { ownerId: OWNER_A }); // adapts V3->V4 verify, finish
+    expect(doneRes.outcome).toBe("completed");
+    expect(store.run_events.some((e) => e.event_type === "harness_reconfigured")).toBe(true);
+    expect(store.run_events.some((e) => e.event_type === "toolset_changed")).toBe(true);
+    expect(store.run_events.some((e) => e.event_type === "context_optimized")).toBe(true);
+  });
+
+  it("blocks repeated failing searches via LoopDetector, requests bounded replanning, and recovers to completion", async () => {
+    const store = new InMemorySupabaseStore();
+    const agent = store.seedAgent({
+      enabled_tools: ["read_knowledge", "web_search", "generate_report"],
+      output_format: { type: "markdown" },
+    });
+
+    const client = store.asSupabaseClient();
+    const { gateway: aiGateway } = createScriptedAIGateway([
+      {
+        type: "call_tool",
+        toolName: "web_search",
+        arguments: { query: "failing query", maxResults: 3 },
+        summary: "Search attempt 1",
+      },
+      {
+        type: "call_tool",
+        toolName: "web_search",
+        arguments: { query: "failing query", maxResults: 3 },
+        summary: "Search attempt 2 (fails and triggers loop guard + replan request)",
+      },
+      // Replanner runs automatically in advance 4 ("replanned"), then model runs read_knowledge -> generate_report -> finish
+      {
+        type: "call_tool",
+        toolName: "read_knowledge",
+        arguments: { section: "all" },
+        summary: "Fall back to authorized knowledge context after search failures",
+      },
+      {
+        type: "call_tool",
+        toolName: "generate_report",
+        arguments: {
+          filename: "recovered-report.md",
+          title: "Recovered Report",
+          sections: [
+            { heading: "Summary", content: "Synthesized using verified local knowledge." },
+          ],
+        },
+        summary: "Create recovered deliverable",
+      },
+      {
+        type: "finish",
+        summary: "Recovered cleanly via adaptive replan.",
+      },
+    ]);
+
+    const toolGateway = createDefaultToolGateway({
+      webSearch: {
+        env: { TAVILY_API_KEY: "tvly-test" },
+        fetchFn: async () => new Response("Provider outage", { status: 503 }),
+      },
+      reportGenerator: {
+        storageFactory: () => ({
+          async saveArtifact(params) {
+            const path = `${params.ownerId}/${params.runId}/${params.invocationId}-${params.filename}`;
+            store.storage.set(path, new Uint8Array(params.bytes));
+            const rec: ArtifactRecord = {
+              id: crypto.randomUUID(),
+              owner_id: params.ownerId,
+              run_id: params.runId,
+              file_name: params.filename,
+              file_format: params.fileFormat,
+              mime_type: params.mimeType,
+              storage_reference: path,
+              file_size: params.bytes.byteLength,
+              status: "ready",
+              created_at: new Date().toISOString(),
+            };
+            store.artifacts.push(rec);
+            return rec;
+          },
+          async getArtifactMetadata() {
+            return null;
+          },
+          async downloadArtifact() {
+            throw new Error("Unused");
+          },
+        }),
+      },
+    });
+
+    const orchestrator = new CoreAgentOrchestrator({
+      supabaseClient: client,
+      aiGateway,
+      toolGateway,
+    });
+
+    const run = await orchestrator.startRun({
+      ownerId: OWNER_A,
+      agentId: agent.id,
+      userRequest: "Research course options or synthesize from saved preferences.",
+    });
+
+    await orchestrator.advanceRun(run.id, { ownerId: OWNER_A }); // plan
+    const step1 = await orchestrator.advanceRun(run.id, { ownerId: OWNER_A }); // fail 1
+    expect(step1.outcome).toBe("tool_executed");
+    const step2 = await orchestrator.advanceRun(run.id, { ownerId: OWNER_A }); // fail 2 -> loop detected & replan_requested
+    expect(step2.outcome).toBe("tool_executed");
+
+    const replanned = await orchestrator.advanceRun(run.id, { ownerId: OWNER_A }); // executes bounded replan
+    expect(replanned.outcome).toBe("replanned");
+
+    await orchestrator.advanceRun(run.id, { ownerId: OWNER_A }); // read_knowledge
+    await orchestrator.advanceRun(run.id, { ownerId: OWNER_A }); // generate_report
+    const finished = await orchestrator.advanceRun(run.id, { ownerId: OWNER_A });
+    expect(finished.outcome).toBe("completed");
+    expect(store.run_events.some((e) => e.event_type === "loop_detected")).toBe(true);
+    expect(store.run_events.some((e) => e.event_type === "repeated_action_blocked")).toBe(true);
+    expect(store.run_events.some((e) => e.event_type === "replan_requested")).toBe(true);
+    expect(store.run_events.some((e) => e.event_type === "plan_revised")).toBe(true);
   });
 });
