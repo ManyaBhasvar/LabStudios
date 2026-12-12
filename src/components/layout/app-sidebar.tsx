@@ -20,7 +20,7 @@ export function AppSidebar({ workspaceId }: { workspaceId: string | null }) {
           href="/"
           className="flex items-center gap-2 rounded-md text-sm font-semibold tracking-tight text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
-          <Terminal className="size-4 shrink-0 text-primary" aria-hidden="true" />
+          <Terminal className="size-4 shrink-0 text-primary-text" aria-hidden="true" />
           <span className="truncate">Agent Studio</span>
         </Link>
       </div>
@@ -41,7 +41,7 @@ export function AppSidebar({ workspaceId }: { workspaceId: string | null }) {
             <div className="flex items-center justify-between gap-2">
               <span className="flex items-center gap-1.5 font-medium text-foreground">
                 <ShieldCheck
-                  className="size-3.5 text-primary"
+                  className="size-3.5 text-primary-text"
                   aria-hidden="true"
                 />
                 <span>Demo Workspace</span>

@@ -37,7 +37,7 @@ export function TemplateCard({
       <CardHeader className="gap-3 border-b border-border pb-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <GraduationCap className="size-4 text-primary" aria-hidden="true" />
+            <GraduationCap className="size-4 text-primary-text" aria-hidden="true" />
             <CardTitle className="text-lg font-semibold text-foreground">
               {template.name}
             </CardTitle>
@@ -48,7 +48,7 @@ export function TemplateCard({
             </Badge>
             <Badge
               variant="outline"
-              className="border-primary/35 bg-primary/10 text-primary"
+              className="border-primary/45 bg-primary/15 text-primary-text"
             >
               Verified Template
             </Badge>
@@ -114,7 +114,7 @@ export function TemplateCard({
 
       <CardFooter className="flex-col items-start justify-between gap-3 border-t border-border bg-muted/30 sm:flex-row sm:items-center">
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          <FileSpreadsheet className="size-4 text-primary" aria-hidden="true" />
+          <FileSpreadsheet className="size-4 text-primary-text" aria-hidden="true" />
           <span>
             Deliverable: <code className="font-mono text-foreground">scholarship-discovery-results.xlsx</code>{" "}
             (Shortlist, Eligibility Analysis, Sources & Verification)

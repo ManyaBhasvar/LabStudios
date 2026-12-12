@@ -86,7 +86,7 @@ async function AgentsContent() {
                 <CardContent className="flex flex-wrap items-center gap-4 pt-3.5 text-xs text-muted-foreground">
                   <span className="inline-flex items-center gap-1.5 text-foreground">
                     <OutputIcon
-                      className="size-3.5 text-primary"
+                      className="size-3.5 text-primary-text"
                       aria-hidden="true"
                     />
                     <span>{formatOutputFormatLabel(agent.outputFormat)}</span>

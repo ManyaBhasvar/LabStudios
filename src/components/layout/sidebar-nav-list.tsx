@@ -36,7 +36,7 @@ export function SidebarNavList({ onNavigate }: { onNavigate?: () => void }) {
                     <Icon
                       className={cn(
                         "size-4 shrink-0",
-                        isActive ? "text-primary" : "text-muted-foreground"
+                        isActive ? "text-primary-text" : "text-muted-foreground"
                       )}
                       aria-hidden="true"
                     />

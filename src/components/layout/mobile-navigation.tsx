@@ -40,7 +40,7 @@ export function MobileNavigation({ workspaceId }: { workspaceId: string | null }
         >
           <SheetHeader className="border-b border-sidebar-border px-4 py-3.5 text-left">
             <SheetTitle className="flex items-center gap-2 text-sm font-semibold">
-              <Terminal className="size-4 text-primary" aria-hidden="true" />
+              <Terminal className="size-4 text-primary-text" aria-hidden="true" />
               <span>Dynamic AI Agent Studio</span>
             </SheetTitle>
             <SheetDescription className="text-xs text-muted-foreground">
@@ -56,7 +56,7 @@ export function MobileNavigation({ workspaceId }: { workspaceId: string | null }
               <div className="flex flex-col gap-1.5 rounded-md border border-border bg-background/50 p-3 text-xs">
                 <div className="flex items-center gap-1.5 font-medium text-foreground">
                   <ShieldCheck
-                    className="size-3.5 text-primary"
+                    className="size-3.5 text-primary-text"
                     aria-hidden="true"
                   />
                   <span>Demo Workspace</span>

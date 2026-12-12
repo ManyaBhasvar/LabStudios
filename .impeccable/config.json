@@ -1,0 +1,23 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "overused-font",
+        "value": "geist",
+        "createdAt": "2026-12-12T14:56:20.084Z",
+        "reason": "Retains Checkpoint 01 Geist Sans/Mono foundation per Checkpoint 10 typography rules; paired with tabular-nums for Operate-mode console clarity"
+      },
+      {
+        "rule": "design-system-font-size",
+        "value": "0.8rem",
+        "files": [
+          "src/components/ui/button.tsx"
+        ],
+        "createdAt": "2026-12-12T14:56:24.290Z",
+        "reason": "Upstream shadcn/ui base-nova sm button token (text-[0.8rem]) preserved unmodified"
+      }
+    ]
+  }
+}

@@ -40,7 +40,7 @@ export function AppHeader({ workspaceId }: { workspaceId: string | null }) {
           variant="outline"
           className="h-7 gap-1.5 border-border bg-card px-2.5 text-xs font-normal text-muted-foreground"
         >
-          <ShieldCheck className="size-3.5 text-primary" aria-hidden="true" />
+          <ShieldCheck className="size-3.5 text-primary-text" aria-hidden="true" />
           <span className="hidden sm:inline">Demo Workspace</span>
           <span className="font-mono text-foreground tabular-nums">
             {formatShortWorkspaceId(workspaceId)}

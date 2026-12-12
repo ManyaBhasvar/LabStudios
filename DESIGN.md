@@ -8,7 +8,8 @@ colors:
   muted-surface: "oklch(0.19 0.008 264)"
   text-primary: "oklch(0.96 0.004 264)"
   text-muted: "oklch(0.7 0.012 264)"
-  indigo-accent: "oklch(0.62 0.21 268)"
+  indigo-accent: "oklch(0.51 0.22 268)"
+  indigo-text: "oklch(0.78 0.14 268)"
   emerald-success: "oklch(0.69 0.16 158)"
   amber-warning: "oklch(0.78 0.15 75)"
   red-danger: "oklch(0.65 0.2 24)"
@@ -75,7 +76,8 @@ All surfaces and borders are tinted slightly cool (`264deg` hue in OKLCH) to eli
 - **Charcoal Surface (`--card`)**: `oklch(0.155 0.008 264)` — Grouped workspace modules, metric strips, and cards.
 - **Elevated Muted (`--muted`)**: `oklch(0.19 0.008 264)` — Subtle hover/table headers and skeleton placeholders.
 - **Hairline Border (`--border`)**: `oklch(1 0 0 / 9%)` — Structural section separation without heavy drop shadows.
-- **Primary Indigo (`--primary`)**: `oklch(0.62 0.21 268)` — Primary CTAs, active route indicator, keyboard focus ring.
+- **Primary Indigo (`--primary`)**: `oklch(0.51 0.22 268)` — Solid button fills paired with `#fafafa` foreground (`>= 4.5:1` WCAG AA contrast verified).
+- **Legible Indigo Text (`--primary-text`)**: `oklch(0.78 0.14 268)` — High-contrast indigo text, icons, and badge labels on dark graphite/charcoal surfaces (`>= 7:1` contrast).
 
 ### Semantic Status
 - **Success (`--success`)**: `oklch(0.69 0.16 158)` — Completed runs and verified outputs.

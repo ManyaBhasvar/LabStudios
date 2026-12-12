@@ -31,11 +31,11 @@ export function FeaturedTemplate({
           <div className="flex items-center justify-between gap-2">
             <Badge
               variant="outline"
-              className="border-primary/35 bg-primary/10 text-primary"
+              className="border-primary/45 bg-primary/15 text-primary-text"
             >
               Flagship Template
             </Badge>
-            <GraduationCap className="size-4 text-primary" aria-hidden="true" />
+            <GraduationCap className="size-4 text-primary-text" aria-hidden="true" />
           </div>
           <CardTitle className="text-base font-semibold text-foreground">
             {template.name}

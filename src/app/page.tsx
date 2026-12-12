@@ -41,7 +41,10 @@ export default function HomePage() {
 
       <div className="relative flex w-full max-w-4xl flex-col gap-12">
         <header className="flex flex-col items-start gap-5">
-          <Badge variant="outline" className="border-primary/35 bg-primary/10 text-primary">
+          <Badge
+            variant="outline"
+            className="border-primary/50 bg-primary/15 text-primary-text"
+          >
             {APP_IDENTITY.event} · {APP_IDENTITY.problemStatement}
           </Badge>
 
@@ -49,12 +52,12 @@ export default function HomePage() {
             <h1 className="text-3xl font-semibold tracking-tight text-foreground sm:text-5xl">
               {APP_IDENTITY.name}
             </h1>
-            <p className="text-lg font-medium text-primary sm:text-xl">
+            <p className="text-lg font-medium text-primary-text sm:text-xl">
               {APP_IDENTITY.tagline}
             </p>
           </div>
 
-          <p className="max-w-2xl text-base leading-relaxed text-muted-foreground">
+          <p className="max-w-xl text-pretty text-base leading-relaxed text-muted-foreground">
             {APP_IDENTITY.summary}
           </p>
 
@@ -84,7 +87,7 @@ export default function HomePage() {
                 className="border border-border/80 bg-card/85 ring-0"
               >
                 <CardHeader className="gap-3">
-                  <div className="flex size-9 items-center justify-center rounded-lg border border-primary/25 bg-primary/10 text-primary">
+                  <div className="flex size-9 items-center justify-center rounded-lg border border-primary/40 bg-primary/15 text-primary-text">
                     <Icon className="size-4" aria-hidden="true" />
                   </div>
                   <CardTitle className="text-base font-medium text-foreground">
