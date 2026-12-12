@@ -158,6 +158,29 @@ What is genuinely adaptive: context selection and deterministic compaction, stag
 
 ---
 
+## Scholarship Discovery Agent (Checkpoint 09)
+
+The flagship **Scholarship Discovery Agent** operates entirely through the shared `CoreAgentOrchestrator` and Dynamic Harness rather than a standalone hardcoded workflow:
+
+- **Reusable Owner-Scoped Template (`src/templates/`):** `registry.ts` registers `scholarship-discovery` (`SCHOLARSHIP_DISCOVERY_TEMPLATE`), instantiating owner-isolated `AgentRecord` instances via `instantiateTemplateForOwner(client, ownerId, options)` (`template_id: "scholarship-discovery"`, tools: `read_knowledge`, `web_search`, `read_webpage`, `generate_spreadsheet`, skills: `web_research`, `eligibility_matching`, `spreadsheet_generation`, non-destructive permissions).
+- **Privacy-Safe Student Profile Schema (`src/templates/scholarship-discovery/profile-schema.ts`):** Validates academic profile attributes (`country`, `educationLevel`, optional `stateOrRegion`, `academicYearOrClass`, `streamOrMajor`, `intendedFieldOfStudy`, `academicScore`, `citizenshipOrResidency`, `studyDestination`, `scholarshipScope`, `scholarshipTypes`, `householdIncome`), rejects prohibited PII fields (`fullName`, `homeAddress`, `aadhaar`, `ssn`, `passportNumber`, `bankAccount`, `schoolId`, `phone`, `email`), keeps missing optional fields `unknown`/`not_provided`, and strips private financial details from external search keywords (`buildPrivacySafeSearchKeywords`). Includes a clearly labelled synthetic demonstration profile (`SAMPLE_DEMO_STUDENT_PROFILE`: India / Gujarat / Higher Secondary / Class 11 / Science / 90% / Merit & educational support / India / Household income not provided).
+- **Scholarship Domain & Verification Modules (`src/core/scholarship/`):**
+  - `schemas.ts`: Workbook deliverable contract (`scholarship-discovery-results.xlsx`, worksheets `Scholarship Shortlist`, `Eligibility Analysis`, `Sources & Verification`) and extraction/evaluation schemas.
+  - `requirement-extractor.ts`: Bounded structured extraction from retrieved `read_webpage` text via the shared `AIGateway`.
+  - `deadline-verifier.ts`: Injectable-clock date parsing rejecting missing-year inventions, flagging ambiguous numeric dates (`DD/MM` vs `MM/DD`) and unconfirmed future dates as `requires_review`, and distinguishing `open`, `expired`, `upcoming`, `unknown`, and `requires_review`.
+  - `eligibility-engine.ts`: Deterministic matching across education level (including aliases such as `Class 11` -> `higher_secondary`), geography, academic score (same scale only — cross-scale comparisons return `requires_review`), stream/field, citizenship, household income (same currency only; omitted income yields `potentially_eligible`, never `eligible`), and boolean `AND`/`OR` condition groups.
+  - `source-verifier.ts`: Classifies URLs conservatively by domain (`official_government`, `official_institution`, `secondary_aggregator`, or `unknown`) and verifies literal supporting excerpts against `EvidenceLedger` records retrieved via `read_webpage` for the authorized run.
+  - `deduplicator.ts` & `ranking-engine.ts`: Canonicalizes scholarship names/URLs merging aggregator duplicates in favor of official retrieved records, ranks with an explainable additive point breakdown (with expired/disqualified opportunities capped strictly below active matches), and preserves honest zero-match outcomes without fabricating scholarships.
+  - `workbook-builder.ts` & `verification-adapter.ts`: Generates 3-sheet `.xlsx` inputs with formula-injection neutralization and enforces 3-sheet / column / formula-safety / retrieved-URL checks inside `CompletionVerifier` whenever `definition.templateId === "scholarship-discovery"`.
+
+### Real-User Validation Plan & Procedure
+Before external judging or user pilots, validate real-world usefulness cleanly without exposing personal student PII:
+1. Select or customize a synthetic/non-PII academic profile via `studentProfileSchema` (e.g., `India / Gujarat / Higher Secondary / Class 11 / Science / 90%`, or postgraduate/undergraduate variations).
+2. Execute the Scholarship Discovery Agent through `CoreAgentOrchestrator` with `TAVILY_API_KEY`, `GEMINI_API_KEY`, and Supabase configured (`RUN_LIVE_SCHOLARSHIP_TESTS=true npm run test:integration:scholarship-live`).
+3. Inspect the downloaded `scholarship-discovery-results.xlsx` workbook across all 3 sheets (`Scholarship Shortlist`, `Eligibility Analysis`, `Sources & Verification`) and confirm live links resolve to legitimate scheme pages, omitted attributes produce `potentially_eligible`/`unknown`, ambiguous deadlines report `unknown`/`requires_review`, and no cells contain unescaped formula prefixes.
+
+---
+
 ## Environment Setup
 
 ```bash
@@ -195,7 +218,9 @@ Configure in `.env.local` (and Vercel project environment variables; never commi
 | `test:integration:recovery` | `npm run test:integration:recovery` | Run Crash Reconciliation, Lease Recovery & Resource Governor integration test (real Supabase) |
 | `test:integration:verification-safety` | `npm run test:integration:verification-safety` | Run Evidence Verification, Safety Kernel & Human Approval integration test (real Supabase) |
 | `test:integration:agent-live` | `npm run test:integration:agent-live` | Run opt-in end-to-end live agent execution test (Gemini, Tavily, ExcelJS, Supabase) |
-| `test:evaluation` | `npm run test:evaluation` | Run Basic-vs-Dynamic, Checkpoint 07 recovery & Checkpoint 08 verification/safety evaluations (`vitest.evaluation.config.mts`) |
+| `test:integration:scholarship` | `npm run test:integration:scholarship` | Run Scholarship Discovery Agent DB & Private Storage integration test (fixture AI/Tavily) |
+| `test:integration:scholarship-live` | `npm run test:integration:scholarship-live` | Run opt-in live Scholarship Discovery Agent execution (`RUN_LIVE_SCHOLARSHIP_TESTS=true`) |
+| `test:evaluation` | `npm run test:evaluation` | Run Basic-vs-Dynamic, Checkpoint 07 recovery, Checkpoint 08 verification/safety & Checkpoint 09 scholarship evaluations (`vitest.evaluation.config.mts`) |
 | `test:e2e` | `npm run test:e2e` | Run Playwright smoke tests (`tests/e2e`) |
 
 ---
@@ -210,7 +235,8 @@ Configure in `.env.local` (and Vercel project environment variables; never commi
 - **Checkpoint 06 (Completed):** Dynamic Harness Compiler, versioned runtime configurations (`202612120005`), outer adaptation controller, Adaptive Context Engine (`C0`–`C6`), Execution Intelligence & Loop Detector, bounded replanning, Dynamic Capability Engine with `ToolGateway` enforcement, 3 trusted runtime skills, 8-scenario controlled evaluation, and verified live dynamic execution (`npm run test:integration:agent-live`).
 - **Checkpoint 07 (Completed):** Persistent `operation_journal` & `resource_usage_windows` migration (`202612120006`), `CheckpointValidator` & `CheckpointManager`, `AdaptiveRecoveryEngine` & crash reconciliation (Scenarios A–E), expired-lease recovery, explicit `resumeRun`, `ResourceGovernor` (extended physical/logical limits, atomic pre-dispatch reservations, session & global quotas), recovery/resource telemetry, `R01`–`R08` failure evaluations, real Supabase recovery integration test (`npm run test:integration:recovery`), and live end-to-end agent regression passing with automatic transient `503` pause-and-resume recovery.
 - **Checkpoint 08 (Completed):** Evidence Ledger & Verification Engine (`SourceVerifier`, `ClaimVerifier`, `CriteriaEvaluator`, ExcelJS `ArtifactVerifier`, `VerificationReport` persisted in `runs.verification_report`), immutable `SafetyKernel` (enforced in orchestrator + `ToolGateway`), backend `HumanApprovalEngine` & `ProtectedActionExecutor` (`202612120007` & `202612120008` atomic approval RPCs, exact SHA-256 `action_hash` binding, real approved deletion + rejection preservation + replay blocking), `V01`–`V06` & `S01`–`S06` controlled evaluations, real Supabase verification/safety integration test (`npm run test:integration:verification-safety`), and passing live agent regression.
-- **Not Yet Implemented:** Scholarship Discovery Agent workflow & scholarship-specific eligibility rules, Agent Studio UI, Dashboard / Workspace / Inspector UI, approval UI routes, background durable queue workers, MCP integrations, and public agent execution endpoints.
+- **Checkpoint 09 (Completed):** Owner-scoped `scholarship-discovery` template & registry (`src/templates/`), privacy-safe `studentProfileSchema` & clearly labelled Gujarat Class 11 Science synthetic demo profile, deterministic scholarship requirement extractor, injectable-clock deadline verifier, numeric/scale/currency/boolean eligibility matcher, conservative source classifier & evidence-backed workbook verification adapter (`src/core/scholarship/`), `Eligibility Matching` trusted skill, 10 documented synthetic scholarship fixtures, unit/integration/evaluation (`T01`–`T10`) suites, and single verified live Scholarship Discovery Agent run (`npm run test:integration:scholarship-live`).
+- **Not Yet Implemented:** Agent Studio UI, Dashboard / Workspace / Harness Inspector UIs, interactive approval UI routes, background durable queue workers, MCP integrations, and public agent execution API endpoints.
 
 See [docs/BUILD_STATUS.md](docs/BUILD_STATUS.md) for detailed checkpoint tracking.
 

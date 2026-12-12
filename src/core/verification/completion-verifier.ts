@@ -1,3 +1,4 @@
+import { verifyScholarshipDeliverable } from "@/core/scholarship/verification-adapter";
 import { evaluateBasicCompletion } from "@/core/harness/completion";
 import type { AgentDefinition, RunTaskState } from "@/core/harness/types";
 import type { PendingRunEvent } from "@/core/telemetry/events";
@@ -88,6 +89,27 @@ export async function evaluateCompletionWithVerification(params: {
     ...report.issues.filter((i) => i.severity === "error").map((i) => i.message),
   ];
 
+  let adapterHint: string | undefined;
+  if (definition.templateId === "scholarship-discovery") {
+    const scholarshipCheck = await verifyScholarshipDeliverable({
+      ownerId,
+      runId,
+      artifacts,
+      artifactStorage,
+      evidence,
+      requirePrimaryWebpageRead: definition.enabledTools.includes("read_webpage"),
+    });
+    events.push(...scholarshipCheck.events);
+    for (const issue of scholarshipCheck.issues) {
+      if (issue.severity === "error") {
+        blockingReasons.push(issue.message);
+      }
+    }
+    if (scholarshipCheck.suggestedAdaptationHint) {
+      adapterHint = scholarshipCheck.suggestedAdaptationHint;
+    }
+  }
+
   // Deduplicate blocking reasons while preserving order
   const uniqueReasons = Array.from(new Set(blockingReasons));
 
@@ -102,8 +124,8 @@ export async function evaluateCompletionWithVerification(params: {
   }
 
   // Provide concrete adaptation hints so the Dynamic Harness can fix recoverable issues
-  let suggestedAdaptationHint: string | undefined;
-  if (report.issues.some((i) => i.code === "ARTIFACT_VERIFICATION_FAILED")) {
+  let suggestedAdaptationHint: string | undefined = adapterHint;
+  if (!suggestedAdaptationHint && report.issues.some((i) => i.code === "ARTIFACT_VERIFICATION_FAILED")) {
     suggestedAdaptationHint =
       "Regenerate deliverable artifact ensuring valid file structure and required columns.";
   } else if (

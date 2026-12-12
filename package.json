@@ -21,6 +21,8 @@
     "test:integration:recovery": "vitest run --config vitest.integration.config.mts tests/integration/recovery.integration.test.ts",
     "test:integration:verification-safety": "vitest run --config vitest.integration.config.mts tests/integration/verification-safety.integration.test.ts",
     "test:integration:agent-live": "vitest run --config vitest.integration.config.mts tests/integration/agent-live.integration.test.ts",
+    "test:integration:scholarship": "vitest run --config vitest.integration.config.mts tests/integration/scholarship.integration.test.ts",
+    "test:integration:scholarship-live": "vitest run --config vitest.integration.config.mts tests/integration/scholarship-live.integration.test.ts",
     "test:evaluation": "vitest run --config vitest.evaluation.config.mts",
     "test:e2e": "playwright test"
   },

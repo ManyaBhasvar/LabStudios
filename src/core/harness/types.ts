@@ -67,6 +67,7 @@ export interface AgentDefinition {
   successCriteria: string[];
   permissions: AgentPermissionConfig;
   resourceConfig: BudgetLimits;
+  templateId?: string | null;
   definitionVersion: number;
 }
 

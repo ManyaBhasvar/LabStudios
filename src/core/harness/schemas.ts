@@ -106,6 +106,7 @@ export const agentDefinitionSchema = z
       allowDestructiveActions: false,
     }),
     resourceConfig: budgetLimitsSchema.default(HARD_BUDGET_LIMITS),
+    templateId: z.string().trim().max(120).nullable().optional(),
     definitionVersion: z.number().int().min(1).default(1),
   })
   .strict();
@@ -136,6 +137,12 @@ export function parseAgentDefinitionFromRecord(
     successCriteria: raw.success_criteria ?? [],
     permissions: raw.permissions ?? { allowDestructiveActions: false },
     resourceConfig: raw.resource_config ?? HARD_BUDGET_LIMITS,
+    templateId:
+      typeof raw.template_id === "string"
+        ? raw.template_id
+        : typeof raw.templateId === "string"
+          ? raw.templateId
+          : null,
     definitionVersion: raw.definition_version ?? 1,
   });
 }
