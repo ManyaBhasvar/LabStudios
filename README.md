@@ -177,9 +177,7 @@ Or execute the SQL files in order inside **Supabase Dashboard -> SQL Editor**.
 ## Current Development Status & Known Limitations
 
 - **Checkpoint 01 (Completed):** Next.js + TypeScript + Tailwind CSS + shadcn/ui foundation, modular directory layout, dark design system, landing page, unit/E2E smoke tests, and GitHub setup.
-- **Checkpoint 02 (Database & Infrastructure Ready; Pending Vercel Auth & Local `.env.local` Secret Key):**
-  - Implemented Node 24 LTS runtime config, Zod env separation, server/public Supabase clients, HMAC-signed demo-session system, 8-table SQL migrations (applied to Supabase `vtmquogjvkiiobtzoijc`), ownership-scoped persistence helpers, `GET /api/health`, `GET /api/session`, unit tests, and integration tests.
-  - Pending user steps: populate `SUPABASE_SECRET_KEY` and `DEMO_SESSION_SECRET` in `.env.local` (to run `npm run test:integration` locally) and authenticate/connect Vercel for live deployment.
+- **Checkpoint 02 (Completed):** Node 24.x runtime standardization, Zod env separation, server/public Supabase clients, HMAC-signed demo-session system, 8-table SQL migrations applied on Supabase (`vtmquogjvkiiobtzoijc`), ownership-scoped persistence helpers, `GET /api/health`, `GET /api/session`, unit tests, live database integration tests, Playwright E2E tests, and live Vercel deployment at https://dynamic-agent-studio.vercel.app.
 - **Not Yet Implemented:** Agent Studio UI, Dynamic Harness runtime engine, Gemini/Tavily integrations, Scholarship Discovery Agent, ExcelJS export, background workers.
 
 See [docs/BUILD_STATUS.md](docs/BUILD_STATUS.md) for detailed status and verification logs.
