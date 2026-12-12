@@ -10,7 +10,7 @@
 
 | Checkpoint | Name | Status | Notes |
 | --- | --- | --- | --- |
-| Checkpoint 01 | Project Initialization and GitHub Repository Setup | Pending GitHub Push | Local foundation, QA checks, lint, typecheck, build, and tests passed |
+| Checkpoint 01 | Project Initialization and GitHub Repository Setup | Completed | Foundation, QA checks, lint, typecheck, build, tests, and GitHub setup verified |
 | Checkpoint 02+ | Persistence, Dynamic AI Harness, Studio & Scholarship Discovery Agent | Not Started | Deferred to subsequent checkpoints |
 
 ---
@@ -37,7 +37,7 @@
 
 ## Known Issues & Outstanding Tasks
 
-- **GitHub Remote:** No `origin` remote is configured yet and `gh` CLI is not installed locally; awaiting the target GitHub repository URL to push `main`.
+- **GitHub Repository:** Configured `origin` remote at `https://github.com/ManyaBhasvar/LabStudios.git` (`main` branch).
 - **Upcoming Work (Out of Scope for Checkpoint 01):**
   - Supabase PostgreSQL schema and migrations
   - Gemini & Tavily integrations
