@@ -45,6 +45,12 @@ export interface UsageCounters {
   inputTokens: number;
   outputTokens: number;
   totalTokens: number;
+  recoveryOperationsUsed?: number;
+  replansUsed?: number;
+  uncertainModelAttempts?: number;
+  uncertainToolAttempts?: number;
+  totalArtifactBytes?: number;
+  tokenMetadataUnavailableCount?: number;
 }
 
 export interface AgentDefinition {
@@ -190,6 +196,10 @@ export interface AdvanceResult {
 export interface AgentOrchestrator {
   startRun(input: StartRunInput): Promise<RunRecord>;
   advanceRun(
+    runId: string,
+    context: AuthorizedExecutionContext
+  ): Promise<AdvanceResult>;
+  resumeRun?(
     runId: string,
     context: AuthorizedExecutionContext
   ): Promise<AdvanceResult>;

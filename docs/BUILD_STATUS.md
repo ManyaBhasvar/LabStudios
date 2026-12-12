@@ -16,50 +16,45 @@
 | Checkpoint 04 | Functional Tools and Secure Tool Registry | Completed | `exceljs` `4.4.0`, private `artifacts` bucket migration applied, `ToolRegistry`, `ToolGateway`, all 6 tools, Tavily fixtures, unit/integration suites, lint, typecheck, build, and E2E passing |
 | Checkpoint 05 | Core Agent Orchestrator and Basic Agent Execution | Completed | Atomic PostgreSQL lease/commit RPC migration, `CoreAgentOrchestrator`, automatic planning, bounded step-by-step execution, completion gate, budget guards, unit + DB integration + live E2E agent execution verified |
 | Checkpoint 06 | Dynamic Harness Compiler, Adaptive Context Management, Execution Intelligence & Dynamic Capability Selection | Completed | Inner/outer control loops, Harness Compiler, versioned runtime reconfiguration, Adaptive Context Engine (C0–C6), Execution Intelligence & Loop Detector, Adaptive Replanner, Capability Engine + ToolGateway active-tool enforcement, 3 Trusted Skills, RPC migration `202612120005`, 8-scenario evaluation suite, and live dynamic verification |
-| Checkpoint 07+ | Crash Reconciliation, Full Resource Governor, Approval Workflow, Studio UI & Scholarship Discovery Agent | Not Started | Deferred to subsequent checkpoints |
+| Checkpoint 07 | Persistent Execution Recovery, Crash Reconciliation and Resource Governor | Completed | Migration `202612120006`, `operation_journal` & `resource_usage_windows`, `CheckpointValidator`/`CheckpointManager`, Scenarios A–E crash reconciliation, expired-lease recovery, `resumeRun`, `ResourceGovernor` (extended limits, atomic reservations, session/global quotas), recovery/resource telemetry, `R01`–`R08` failure evaluations, real Supabase recovery test, and live regression |
+| Checkpoint 08+ | Approval Workflow, Scholarship Verifier, Scholarship Discovery Agent & Studio UI | Not Started | Deferred to subsequent checkpoints |
 
 ---
 
-## Checkpoint 06 — Implemented Scope
+## Checkpoint 07 — Implemented Scope
 
 - **Database Migration Applied (`vtmquogjvkiiobtzoijc`):**
-  - `supabase/migrations/202612120005_commit_run_advance_harness_config.sql` — Extends `commit_run_advance` RPC to atomically persist `runs.harness_config` and `runs.harness_config_version` alongside checkpoints, steps, evidence, and adaptation events (`SECURITY DEFINER`, `SET search_path = ''`, restricted to `service_role`; `get_advisors` returned `0` warnings).
-  - `src/lib/database/runs.ts` — Updated `CommitRunAdvancePayload` and `commitRunAdvanceForOwner` to transmit `p_harness_config` and `p_harness_config_version`.
-- **Dynamic Harness Compiler & Adaptation Loop (`src/core/harness/`):**
-  - `src/core/harness/configuration.ts` — Zod-validated `RuntimeHarnessConfig`, invariant checks (`assertProtectedInvariants` locking `ownerId`, `originalObjectiveHash`, `allowDestructiveActions: false`, authorized tools/skills), config diffing, and conditional version increment (`finalizeConfigTransition`).
-  - `src/core/harness/compiler.ts` — `compileDynamicHarness` compiling initial strategy, execution stage, active toolset, active skills, target context policy, verification requirements, and adaptation policy.
-  - `src/core/harness/adaptation-triggers.ts` — Deterministic trigger detection across all 12 triggers (`CONTEXT_BUDGET_APPROACHING`, `CONTEXT_DUPLICATION`, `LARGE_TOOL_OUTPUT`, `REPEATED_FAILED_ACTION`, `NO_MEANINGFUL_PROGRESS`, `NEW_RELEVANT_EVIDENCE`, `MISSING_CONTEXT`, `TOOL_UNAVAILABLE`, `INVALID_TOOL_ARGUMENTS`, `PLAN_STEP_BLOCKED`, `SKILL_REQUIRED`, `RESOURCE_LIMIT_APPROACHING`).
-  - `src/core/harness/adaptation-controller.ts` — Pre-decision and post-step outer adaptation loop (`AdaptationController`).
-  - `src/core/harness/decision-handler.ts` & `src/core/harness/orchestrator.ts` — Integrated `CoreAgentOrchestrator` (`executionMode: "dynamic" | "basic"`) with atomic `harness_config` persistence, `ToolGateway` enforcement of `activeTools`, durable `action_fingerprint` persistence, bounded pending replans (`replanned`), and loop blocking (`loop_blocked`).
-- **Adaptive Context Engine (`src/core/context/`):**
-  - `token-estimator.ts`, `relevance.ts`, `observation-filter.ts`, `compaction.ts`, `health-monitor.ts`, `engine.ts` — Layered working memory (`C0`–`C6`), duplicate filtering, deterministic keyword relevance excerpting, oversized observation compaction, explicit `protectedOverflow` reporting, external `untrustedExternalData` separation, and measured `ContextHealthSummaryMetadata`.
-- **Execution Intelligence & Replanner (`src/core/intelligence/`):**
-  - `action-fingerprint.ts`, `progress-monitor.ts`, `loop-detector.ts`, `replanner.ts` — Canonical SHA-256 tool fingerprinting, execution state digest tracking, no-progress detection, blocking repeated failures/no-progress calls/completion loops, and bounded deterministic/model replanning.
-- **Dynamic Capability Engine & Trusted Skills (`src/core/capabilities/`, `src/core/skills/`, `src/skills/`):**
-  - `capability-engine.ts`, `tool-selector.ts` — Stage-aware tool exposure and justified authorized tool expansion (destructive tools remain blocked).
-  - `src/skills/{web-research,eligibility-matching,spreadsheet-generation}/skill.ts` + `src/core/skills/{registry,loader,selector}.ts` — Three code-defined trusted skills (`Eligibility Matching` is guidance-only at this checkpoint), enforcing `definition.enabledSkills` allowlists when specified.
-- **Telemetry (`src/core/telemetry/{events,harness-events}.ts`):**
-  - Added 14 adaptation event types (`harness_compiled`, `harness_reconfigured`, `context_optimized`, `context_budget_warning`, `skill_activated`, `skill_deactivated`, `toolset_changed`, `repeated_action_blocked`, `loop_detected`, `progress_stalled`, `replan_requested`, `plan_revised`, `adaptation_applied`, `adaptation_failed`).
+  - `supabase/migrations/202612120006_operation_journal_and_resource_governance.sql` — Creates `operation_journal` and `resource_usage_windows` (RLS enabled, `service_role`-only grants), extends `acquire_run_lease` with `recovered_expired_lease`, and adds `SECURITY DEFINER` RPCs `reserve_operation_resources` and `reconcile_operation_journal` (`SET search_path = ''`; `get_advisors` returned `0` warnings).
+  - `src/lib/database/runs.ts` & `src/lib/database/usage.ts` — Extended lease acquisition (`recoveredExpiredLease`) and added atomic reservation, journal reconciliation, and session/window query helpers.
+  - `src/lib/artifacts/storage.ts` — Added `findArtifactByInvocation` and `reconcileInterruptedArtifact` to handle Scenario C metadata reuse and Scenario D Storage-only crash recovery cleanly.
+- **Checkpoints & Crash Reconciliation (`src/core/checkpoints/`, `src/core/recovery/`):**
+  - `src/core/checkpoints/validator.ts` & `manager.ts` — Validates ownership, run identity, sequence monotonicity, immutable snapshots, dynamic `RuntimeHarnessConfig` protected invariants, authorized artifacts, and step uniqueness; blocks unsafe older fallback checkpoints if later committed steps exist.
+  - `src/core/checkpoints/reconciliation.ts` & `src/core/recovery/{operation-journal,classifier,strategies,engine}.ts` — Reconciles interrupted operations across Scenarios A–E (pending before dispatch, interrupted read -> `outcome_unknown` conservative quota, Scenario C/D artifact reuse without duplicate files, Scenario E destructive halt at `awaiting_approval`), classifies provider/tool/database errors, selects deterministic strategies, and supports explicit `resumeRun`.
+- **Resource Governor (`src/core/resources/`):**
+  - `limits.ts`, `usage-tracker.ts`, `session-quota.ts`, `reservations.ts`, `governor.ts` — Separates logical calls (`modelCalls`, `logicalToolCalls`) from physical/uncertain attempts (`modelAttempts`, `toolAttempts`, `uncertain*Attempts`), enforces extended caps (`maxPhysicalModelAttempts`, `maxPhysicalToolAttempts`, `maxRecoveryOperations`, `maxReplans`, `maxArtifactBytesPerFile`, `maxTotalArtifactBytes`, `maxTotalTokens`), tracks missing token metadata explicitly (`tokenMetadataUnavailableCount`), keeps counters monotonic, and enforces session & global window quotas atomically.
+- **Orchestrator & Telemetry (`src/core/harness/`, `src/core/telemetry/`):**
+  - `src/core/harness/orchestrator.ts` & `src/core/harness/completion.ts` — Runs `AdaptiveRecoveryEngine.prepareAndReconcile` before advancing, clears pause flags on explicit `resumeRun`, blocks terminal/input/approval runs (`409`), transitions recoverable transient (`503`) and quota failures safely to `paused` with recovery checkpoints, and accepts recovered Scenario C/D artifacts cleanly in `evaluateBasicCompletion`.
+  - `src/core/telemetry/{events,recovery-events,resource-events}.ts` — Added 18 recovery & resource event types and structured event builders.
 
 ---
 
 ## Verification & Test Results
 
-- **Unit Tests (`npm run test`):** `17` files, `75` tests passed (`0` live quota consumed; includes `compiler-and-adaptation.test.ts`, `context-engine.test.ts`, `execution-intelligence.test.ts`, `capability-and-skills.test.ts`, and extended `orchestrator.test.ts`).
-- **Controlled Evaluation (`npm run test:evaluation`):** `1` file, `8` Basic-vs-Dynamic scenarios passed (`vitest.evaluation.config.mts`, mocked providers/tools):
-  - Dynamic recovered blocked/failing loops and duplicate source reads (`Scenario 3`: Dynamic `completed` vs Basic `failed`; `Scenario 4`: Dynamic `completed` vs Basic `partially_completed`) and reduced peak estimated context tokens across multi-extract noise (`Scenario 2`: `1836` vs `2498`, `26.5%` lower peak).
-  - Honest trade-off: On minimal 1–2 step tasks (`Scenario 1`, `Scenario 6`), Dynamic adds ~`87–167` estimated prompt tokens due to structured `C1/C2` and skill instructions.
+- **Unit Tests (`npm run test`):** `20` files, `91` tests passed (including `checkpoint-validation.test.ts` (6), `recovery-engine.test.ts` (7), `resource-governor.test.ts` (3), and updated `orchestrator.test.ts` (10)).
+- **Controlled Evaluation (`npm run test:evaluation`):** `1` file, `9` tests passed (`8` Basic-vs-Dynamic scenarios + `R01`–`R08` recovery & resource failure suite with `0` duplicate tool calls, `0` duplicate artifacts, `0` unauthorized actions).
 - **Database Regression (`npm run test:integration`):** `1` file, `2` tests passed against live Supabase (`vtmquogjvkiiobtzoijc`).
-- **Orchestrator Integration (`npm run test:integration:orchestrator`):** Passed (`1/1`, `8278ms`) against live Supabase PostgreSQL + private Storage (`artifacts`) + ExcelJS, verifying `harness_compiled`, `harness_reconfigured`, `toolset_changed`, `harness_config_version >= 3`, and `.xlsx` validation.
-- **Live End-to-End Agent Test (`npm run test:integration:agent-live`):** Passed (`33321ms`; after retrying one transient Gemini `503 PROVIDER_UNAVAILABLE` failure) with real Gemini `gemini-3.5-flash-lite`, Tavily Search & Extract, ExcelJS, and Supabase: `status: "completed"`, `totalSteps: 4` (`read_knowledge`, `web_search`, `read_webpage`, `generate_spreadsheet`), `totalTokens: 13379`, `harnessVersion: 5`, `4` evidence rows, `7` checkpoints, `2` `context_optimized` compactions (`4.6%` and `4.1%` reductions), and `course-comparison.xlsx` (`6945` bytes) verified via ExcelJS.
+- **Orchestrator Integration (`npm run test:integration:orchestrator`):** Passed (`1/1`, `7,992ms`) against live Supabase PostgreSQL + private Storage (`artifacts`) + ExcelJS.
+- **Recovery Integration (`npm run test:integration:recovery`):** Passed (`1/1`, `8,851ms`) against live Supabase PostgreSQL + private Storage, verifying crash recovery without duplicate steps, Scenario D storage-only artifact recovery, expired-lease recovery + stale-lease rejection, concurrent PostgreSQL window reservations, pause/resume monotonic counters, terminal resume rejection, and unbypassable `delete_artifact` approval gating.
+- **Live End-to-End Agent Test (`npm run test:integration:agent-live`):** Passed (`28,538ms` test duration / `28,018ms` agent run duration) with real Gemini `gemini-3.5-flash-lite`, Tavily Search & Extract, ExcelJS, and Supabase. Step 1 encountered a live Gemini `503` unavailability error, automatically paused with a persisted recovery checkpoint (`checkpointCount: 8`), resumed cleanly on Step 2, and finished `completed` with `totalSteps: 4`, `totalTokens: 12,670`, `harnessVersion: 5`, `4` evidence rows, and `course-comparison.xlsx` (`6,897` bytes) verified via ExcelJS.
 - **Lint & Typecheck (`npm run lint`, `npm run typecheck`):** Passed with `0` errors and `0` warnings.
-- **Production Build & Playwright E2E (`npm run build`, `npm run test:e2e`):** `next build` (`16.5.1` Turbopack) succeeded and `3` Playwright Chromium smoke tests passed.
-- **Deployment Status:** `https://dynamic-agent-studio.vercel.app` remains live and healthy (`/`, `/api/health`); Checkpoint 06 introduces no unrestricted public agent execution endpoints.
+- **Production Build & Playwright E2E (`npm run build`, `npm run test:e2e`):** `next build` (`16.5.1` Turbopack) succeeded and all `3` Playwright Chromium smoke tests passed (`6.6s`).
+- **Deployment Status:** `https://dynamic-agent-studio.vercel.app` live and healthy; Checkpoint 07 adds no unrestricted public execution API routes.
 
 ---
 
 ## Known Limitations
 
-1. **Deferred Checkpoint 07+ Scope:** Crash reconciliation, full durable background execution, full Resource Governor, approval execution workflow, full scholarship eligibility verifier, Scholarship Discovery Agent, Studio/Workspace/Inspector UIs, MCP, and custom executable tools remain unimplemented.
-2. **Free-Tier Gemini Variance:** Live `gemini-3.5-flash-lite` enforces a `15 RPM` ceiling and can exhibit transient `503` availability errors or tail latency spikes.
-3. **Unrelated Working-Tree Files Preserved:** Pre-existing uncommitted local files (`.env.example`, `components.json`, `src/lib/{client,middleware,server}.ts`) remain outside Checkpoint 06 commits.
+1. **Deferred Checkpoint 08+ Scope:** Full approval execution workflow/UI, full scholarship eligibility verifier, Scholarship Discovery Agent workflow, Studio/Workspace/Inspector UIs, MCP, and custom executable tools remain unimplemented.
+2. **Client-Driven Recovery Model:** Serverless execution remains lease-and-advance triggered by callers; interrupted runs pause or preserve checkpoints reliably in PostgreSQL until resumed via `resumeRun` / `advanceRun` (no external durable background worker daemon runs after browser close).
+3. **Free-Tier Gemini Variance:** Live `gemini-3.5-flash-lite` enforces a `15 RPM` ceiling and can exhibit transient `503` availability errors (demonstrated and recovered automatically during live regression).
+4. **Unrelated Working-Tree Files Preserved:** Pre-existing uncommitted local files (`.env.example`, `components.json`, `src/lib/{client,middleware,server}.ts`) remain outside Checkpoint 07 commits.

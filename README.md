@@ -16,8 +16,8 @@ Built for **Edvinci AI Hackathon 2026** — **Problem Statement PS-04**: *Build 
 
 1. **Dynamic AI Agent Studio** *(Planned UI — Persistence & Orchestrator Foundation Ready)*
    A no-code interface where users define, customize, persist, and execute specialized AI agents without writing orchestration code.
-2. **Dynamic AI Harness** *(Adaptive Dynamic Harness Operational — Recovery/Governor/UI Deferred)*
-   A shared two-loop execution system (`Decide -> Execute -> Observe` inner loop + `Monitor -> Evaluate -> Reconfigure -> Resume` outer adaptation loop) providing compiled versioned runtime configurations, layered adaptive context management (`C0`–`C6`), execution intelligence & loop prevention, bounded replanning, dynamic capability exposure, and trusted runtime skills. Crash reconciliation, full Resource Governor, and Inspector UI belong to subsequent checkpoints.
+2. **Dynamic AI Harness** *(Adaptive Harness, Crash Recovery & Resource Governor Operational — Approval & Inspector UI Deferred)*
+   A shared two-loop execution system (`Decide -> Execute -> Observe` inner loop + `Monitor -> Evaluate -> Reconfigure -> Resume` outer adaptation loop) providing compiled versioned runtime configurations, layered adaptive context management (`C0`–`C6`), execution intelligence & loop prevention, bounded replanning, dynamic capability exposure, trusted runtime skills, persistent checkpoint validation & crash reconciliation (`operation_journal`), and a multi-layer `ResourceGovernor`. Approval workflow UI, scholarship verifier, and Inspector UI belong to subsequent checkpoints.
 3. **Scholarship Discovery Agent** *(Planned Flagship Agent)*
    Our flagship end-to-end agent operating on the shared harness to search live scholarship sources, analyze student eligibility, verify findings against real sources, and generate downloadable scholarship spreadsheets.
 
@@ -118,6 +118,30 @@ What is genuinely adaptive: context selection and deterministic compaction, stag
 
 ---
 
+## Persistent Execution Recovery, Crash Reconciliation & Resource Governor (Checkpoint 07)
+
+### Persistent Checkpoints, Validation & Operation Journal
+- **Database Source of Truth (`supabase/migrations/202612120006_operation_journal_and_resource_governance.sql`):** Adds PostgreSQL tables `operation_journal` and `resource_usage_windows` (with RLS enabled and `service_role`-only RPC grants), extends `acquire_run_lease` with `recovered_expired_lease`, and introduces atomic RPCs `reserve_operation_resources` and `reconcile_operation_journal`.
+- **Validated Checkpoint Restoration (`src/core/checkpoints/validator.ts`, `src/core/checkpoints/manager.ts`):** `CheckpointValidator` verifies ownership, run association, step/checkpoint sequence monotonicity, valid immutable snapshots, `RuntimeHarnessConfig` protected invariants, authorized artifacts, and step integrity before resuming. `CheckpointManager` only falls back to an older valid checkpoint after confirming no later committed steps exist.
+- **Persistent Operation Journal (`src/core/recovery/operation-journal.ts`):** External model and tool operations are journaled with stable `operation_key` and `idempotency_key` identities *before* dispatch so interrupted calls survive serverless worker termination without losing identity.
+
+### Crash Reconciliation & Lease Recovery (`src/core/checkpoints/reconciliation.ts`, `src/core/recovery/`)
+- **Reconciled Scenarios (A–E):** On `advanceRun` or explicit `resumeRun`, `AdaptiveRecoveryEngine` reconciles unfinished journal entries against committed steps, artifacts, and Storage before continuing:
+  - **Scenario A (Before Dispatch):** `pending` entries interrupted prior to dispatch close cleanly as `failed` without consuming external quota.
+  - **Scenario B (Interrupted Read/Model Call):** Interrupted `started` read/model calls transition to `outcome_unknown` and conservatively preserve attempted quota (`uncertainModelAttempts`, `uncertainToolAttempts`) rather than claiming zero provider usage.
+  - **Scenario C & D (Artifact Recovery & Idempotency):** Interrupted artifact tool invocations reuse existing verified `artifacts` metadata (Scenario C) or reconcile orphaned Storage uploads at deterministic invocation paths (`PrivateArtifactStorageService.reconcileInterruptedArtifact`, Scenario D) without producing duplicate files.
+  - **Scenario E (Interrupted Protected Action):** Interrupted destructive/protected operations (`delete_artifact`, flagged destructive metadata) mark `outcome_unknown`, halt safely at `awaiting_approval`, and never auto-replay.
+- **Expired Lease, Pause, Resume & Stop Semantics:** Expired execution leases (`execution_lease_expires_at <= now()`) are atomically recovered with `expired_lease_recovered` telemetry, while stale lease commits and reservations still reject (`CONFLICT` 409). Explicitly paused or transients-paused runs clear prior pause flags on `resumeRun`, whereas terminal runs (`completed`, `partially_completed`, `stopped`, `failed`), `awaiting_input`, and `awaiting_approval` runs reject `resumeRun` (`409`).
+- **Execution Model Boundary:** Execution advances are client-driven (`advanceRun` / `resumeRun`). Closing the browser leaves the database state intact for future `resumeRun` recovery; unattended background scheduling while the browser is closed is not implemented here.
+
+### Resource Governor, Accounting & Telemetry (`src/core/resources/`, `src/core/telemetry/`)
+- **Hard & Extended Run Limits (`limits.ts`, `governor.ts`):** Enforces logical caps (`maxSteps`, `maxModelCalls`, `maxSearches`, `maxWebpageReads`, `maxToolExecutionMs`) plus `maxPhysicalModelAttempts` (`45`), `maxPhysicalToolAttempts` (`35`), `maxRecoveryOperations` (`5`), `maxReplans` (`3`), `maxArtifactBytesPerFile` (`5 MiB`), `maxTotalArtifactBytes` (`15 MiB`), and `maxTotalTokens` (`120,000`). Exhausting hard run limits ends cleanly as `partially_completed` when useful work exists or `failed` otherwise.
+- **Logical vs. Physical Request Accounting (`usage-tracker.ts`):** Separately tracks logical calls (`modelCalls`, `logicalToolCalls`), physical attempts (`modelAttempts`, `toolAttempts`), uncertain interrupted attempts (`uncertainModelAttempts`, `uncertainToolAttempts`), monotonic counters across pause/resume, and explicit `tokenMetadataUnavailableCount` when a provider response omits token usage rather than inventing numbers.
+- **Pre-Dispatch Reservations & Session/Global Quotas (`reservations.ts`, `session-quota.ts`, `src/lib/database/usage.ts`):** Atomically reserves capacity in `operation_journal` and 1-minute `resource_usage_windows` buckets before model/tool calls (`sessionLimits`: `maxActiveRunsPerOwner: 3`, `maxRunsPerHour: 20`, `120` model/min, `40` search/min, `40` webpage/min; configurable `HARNESS_GLOBAL_*` platform RPM ceilings). Shared rate/quota exhaustion pauses safely (`paused`) rather than throwing away progress.
+- **Recovery & Resource Telemetry (`recovery-events.ts`, `resource-events.ts`):** Emits `recovery_started`, `checkpoint_validated`, `checkpoint_restored`, `interrupted_operation_detected`, `operation_reconciled`, `operation_outcome_unknown`, `expired_lease_recovered`, `existing_artifact_reused`, `recovery_strategy_selected`, `recovery_completed`/`recovery_failed`, `run_resumed`, `resource_reserved`, `resource_usage_recorded`, `resource_usage_uncertain`, `resource_warning`, `budget_exceeded`, `session_quota_exceeded`, and `global_capacity_exceeded`.
+
+---
+
 ## Environment Setup
 
 ```bash
@@ -152,8 +176,9 @@ Configure in `.env.local` (and Vercel project environment variables; never commi
 | `test:integration:tavily` | `npm run test:integration:tavily` | Run opt-in live Tavily Search & Extract test (`TAVILY_API_KEY` required) |
 | `test:integration:artifacts` | `npm run test:integration:artifacts` | Run live Supabase private artifact storage & ExcelJS integration test |
 | `test:integration:orchestrator` | `npm run test:integration:orchestrator` | Run Core Orchestrator PostgreSQL & private Storage integration test (fixture AI/Tavily) |
+| `test:integration:recovery` | `npm run test:integration:recovery` | Run Crash Reconciliation, Lease Recovery & Resource Governor integration test (real Supabase) |
 | `test:integration:agent-live` | `npm run test:integration:agent-live` | Run opt-in end-to-end live agent execution test (Gemini, Tavily, ExcelJS, Supabase) |
-| `test:evaluation` | `npm run test:evaluation` | Run 8-scenario Basic-vs-Dynamic controlled harness evaluation (`vitest.evaluation.config.mts`) |
+| `test:evaluation` | `npm run test:evaluation` | Run Basic-vs-Dynamic + Checkpoint 07 recovery failure evaluation (`vitest.evaluation.config.mts`) |
 | `test:e2e` | `npm run test:e2e` | Run Playwright smoke tests (`tests/e2e`) |
 
 ---
@@ -166,7 +191,8 @@ Configure in `.env.local` (and Vercel project environment variables; never commi
 - **Checkpoint 04 (Completed):** `exceljs` `4.4.0` installed, private `artifacts` Storage bucket migration applied, `ToolRegistry`, `ToolGateway`, all 6 tools, Tavily fixtures, mocked tool unit tests, live Supabase private artifact storage integration test passing, and live Tavily Search & Extract integration test (`npm run test:integration:tavily`) passing (`TAVILY_API_KEY` configured in `.env.local` and Vercel).
 - **Checkpoint 05 (Completed):** `CoreAgentOrchestrator`, PostgreSQL RPC lease/commit migration (`202612120004`), task analysis and automatic planning, state machine, deterministic budget guard, completion gate, database persistence modules, and orchestrator unit/integration tests.
 - **Checkpoint 06 (Completed):** Dynamic Harness Compiler, versioned runtime configurations (`202612120005`), outer adaptation controller, Adaptive Context Engine (`C0`–`C6`), Execution Intelligence & Loop Detector, bounded replanning, Dynamic Capability Engine with `ToolGateway` enforcement, 3 trusted runtime skills, 8-scenario controlled evaluation, and verified live dynamic execution (`npm run test:integration:agent-live`).
-- **Not Yet Implemented:** Crash reconciliation, full durable background execution, full Resource Governor, full approval execution workflow, full scholarship eligibility verifier, Scholarship Discovery Agent workflow, Agent Studio UI, workspace/inspector UI, and public agent execution API routes.
+- **Checkpoint 07 (Completed):** Persistent `operation_journal` & `resource_usage_windows` migration (`202612120006`), `CheckpointValidator` & `CheckpointManager`, `AdaptiveRecoveryEngine` & crash reconciliation (Scenarios A–E), expired-lease recovery, explicit `resumeRun`, `ResourceGovernor` (extended physical/logical limits, atomic pre-dispatch reservations, session & global quotas), recovery/resource telemetry, `R01`–`R08` failure evaluations, real Supabase recovery integration test (`npm run test:integration:recovery`), and live end-to-end agent regression passing with automatic transient `503` pause-and-resume recovery.
+- **Not Yet Implemented:** Full approval execution workflow UI/lifecycle, full scholarship eligibility verifier, Scholarship Discovery Agent workflow, Agent Studio UI, workspace/inspector UI, background durable queue workers, and public agent execution API routes.
 
 See [docs/BUILD_STATUS.md](docs/BUILD_STATUS.md) for detailed checkpoint tracking.
 

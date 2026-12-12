@@ -52,12 +52,16 @@ import {
 import { LoopDetector } from "@/core/intelligence/loop-detector";
 import { replanExecution } from "@/core/intelligence/replanner";
 import { analyzeTask } from "@/core/intelligence/task-analyzer";
+import { AdaptiveRecoveryEngine } from "@/core/recovery/engine";
+import { clampBudgetLimits } from "@/core/resources/basic-budget";
+import { ResourceGovernor } from "@/core/resources/governor";
 import {
-  checkBudgetForNextStep,
-  clampBudgetLimits,
-  createInitialUsageCounters,
-  parseUsageCounters,
-} from "@/core/resources/basic-budget";
+  applyModelResponseUsage,
+  createExtendedUsageCounters,
+  enforceMonotonicUsage,
+  type ExtendedUsageCounters,
+  parseExtendedUsageCounters,
+} from "@/core/resources/usage-tracker";
 import { selectActiveSkills } from "@/core/skills/selector";
 import { buildRunEvent, type PendingRunEvent } from "@/core/telemetry/events";
 import {
@@ -72,6 +76,13 @@ import {
   buildSkillActivationEvent,
   buildToolsetChangedEvent,
 } from "@/core/telemetry/harness-events";
+import { buildRunResumedEvent } from "@/core/telemetry/recovery-events";
+import {
+  buildQuotaExceededEvent,
+  buildResourceReservedEvent,
+  buildResourceUsageRecordedEvent,
+  buildResourceWarningEvent,
+} from "@/core/telemetry/resource-events";
 import { AIGateway, createDefaultAIGateway } from "@/providers/gateway";
 import {
   agentDecisionSchema,
@@ -91,6 +102,7 @@ export interface CoreAgentOrchestratorDeps {
   toolGateway?: ToolGateway;
   artifactStorage?: PrivateArtifactStorageService;
   executionMode?: "dynamic" | "basic";
+  resourceGovernor?: ResourceGovernor;
 }
 
 function createInitialTaskState(): RunTaskState {
@@ -202,15 +214,8 @@ function addModelUsage(
   usage: UsageCounters,
   modelUsage: AIUsageMetadata | null,
   attemptCount: number
-): UsageCounters {
-  return {
-    ...usage,
-    modelCalls: usage.modelCalls + 1,
-    modelAttempts: usage.modelAttempts + attemptCount,
-    inputTokens: usage.inputTokens + (modelUsage?.inputTokens ?? 0),
-    outputTokens: usage.outputTokens + (modelUsage?.outputTokens ?? 0),
-    totalTokens: usage.totalTokens + (modelUsage?.totalTokens ?? 0),
-  };
+): ExtendedUsageCounters {
+  return applyModelResponseUsage(usage, modelUsage, attemptCount);
 }
 
 export class CoreAgentOrchestrator implements AgentOrchestrator {
@@ -223,6 +228,8 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
   private readonly adaptationController = new AdaptationController();
   private readonly capabilityEngine = new CapabilityEngine();
   private readonly loopDetector = new LoopDetector();
+  private readonly recoveryEngine = new AdaptiveRecoveryEngine();
+  private readonly resourceGovernor: ResourceGovernor;
 
   constructor(deps: CoreAgentOrchestratorDeps = {}) {
     this.client = deps.supabaseClient ?? createServerSupabaseClient();
@@ -231,10 +238,24 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
     this.artifactStorage =
       deps.artifactStorage ?? new PrivateArtifactStorageService(this.client);
     this.executionMode = deps.executionMode ?? "dynamic";
+    this.resourceGovernor = deps.resourceGovernor ?? new ResourceGovernor();
   }
 
   async startRun(input: StartRunInput): Promise<RunRecord> {
     const parsedInput = startRunInputSchema.parse(input);
+
+    const startQuota = await this.resourceGovernor.checkRunStartAllowed({
+      client: this.client,
+      ownerId: parsedInput.ownerId,
+    });
+    if (!startQuota.allowed) {
+      throw new DatabaseError(
+        "CONSTRAINT_VIOLATION",
+        startQuota.reason ?? "Workspace run creation quota exceeded.",
+        429
+      );
+    }
+
     const agent = await getAgentForOwner(
       this.client,
       parsedInput.ownerId,
@@ -267,7 +288,7 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
     }
 
     const limits = clampBudgetLimits(definition.resourceConfig);
-    const initialUsage = createInitialUsageCounters();
+    const initialUsage = createExtendedUsageCounters();
     const initialTaskState = createInitialTaskState();
 
     const compiledConfig =
@@ -353,6 +374,42 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
     return requestRunCancellationForOwner(this.client, ownerId, runId, "paused");
   }
 
+  async resumeRun(
+    runId: string,
+    context: AuthorizedExecutionContext
+  ): Promise<AdvanceResult> {
+    const existing = await this.getRun(runId, context.ownerId);
+    if (isTerminalRunStatus(existing.status)) {
+      throw new DatabaseError(
+        "CONSTRAINT_VIOLATION",
+        `Run is in terminal status "${existing.status}" and cannot be resumed. Start a new run instead.`,
+        409
+      );
+    }
+    if (existing.status === "awaiting_input") {
+      throw new DatabaseError(
+        "CONSTRAINT_VIOLATION",
+        "Run is awaiting user input via submitUserInput before resuming.",
+        409
+      );
+    }
+    if (existing.status === "awaiting_approval") {
+      throw new DatabaseError(
+        "CONSTRAINT_VIOLATION",
+        "Run requires explicit approval resolution before resuming.",
+        409
+      );
+    }
+    if (existing.status === "paused" && existing.cancellation_requested) {
+      await this.client
+        .from("runs")
+        .update({ cancellation_requested: false })
+        .eq("id", runId)
+        .eq("owner_id", context.ownerId);
+    }
+    return this.advanceRun(runId, context);
+  }
+
   async submitUserInput(
     runId: string,
     ownerId: string,
@@ -418,7 +475,7 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
         ],
       };
 
-      const usage = parseUsageCounters(lease.run.usage_counters);
+      const usage = parseExtendedUsageCounters(lease.run.usage_counters);
       const result = await commitRunAdvanceForOwner(this.client, {
         runId,
         ownerId,
@@ -492,7 +549,56 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
     let committed = false;
     let latestTaskState = createInitialTaskState();
     let latestConfig: RuntimeHarnessConfig | null = null;
-    let usage = parseUsageCounters(run.usage_counters);
+    let usage: ExtendedUsageCounters = parseExtendedUsageCounters(run.usage_counters);
+    let activeOperationId: string | null = null;
+    let activeOperationLabel = "advance_step";
+
+    const commitQuotaPause = async (params: {
+      scope: "run" | "session" | "global";
+      metric: string;
+      reason: string;
+      eventsSoFar: PendingRunEvent[];
+      stateSnapshot: RunTaskState;
+      cfg: RuntimeHarnessConfig | null;
+    }): Promise<AdvanceResult> => {
+      const cfgCommit = buildConfigCommitFields(params.cfg, run.harness_config);
+      const pauseEvents = [
+        ...params.eventsSoFar,
+        buildQuotaExceededEvent({
+          scope: params.scope,
+          metric: params.metric,
+          reason: params.reason,
+        }),
+        buildRunEvent("run_paused", params.reason),
+        buildRunEvent("checkpoint_saved", "Saved paused checkpoint after capacity limit."),
+      ];
+      const pauseRes = await commitRunAdvanceForOwner(this.client, {
+        runId,
+        ownerId: context.ownerId,
+        leaseToken,
+        nextStatus: "paused",
+        nextStage: "evaluating",
+        usageCounters: usage as unknown as Record<string, unknown>,
+        totalSteps: usage.stepsExecuted,
+        totalTokens: usage.totalTokens,
+        totalToolCalls: usage.logicalToolCalls,
+        events: pauseEvents,
+        harnessConfig: cfgCommit.harnessConfig,
+        harnessConfigVersion: cfgCommit.harnessConfigVersion,
+        checkpoint: {
+          completed_step_index: usage.stepsExecuted,
+          harness_config: cfgCommit.checkpointHarnessConfig,
+          task_state: params.stateSnapshot as unknown as Record<string, unknown>,
+        },
+      });
+      committed = true;
+      return {
+        run: pauseRes.run,
+        outcome: "paused",
+        stepId: null,
+        message: params.reason,
+      };
+    };
 
     try {
       const definition = parseAgentDefinitionFromRecord(
@@ -500,12 +606,79 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
         context.ownerId
       );
       const limits = clampBudgetLimits(definition.resourceConfig);
-      const latestCheckpoint = await getLatestCheckpointForOwner(
-        this.client,
-        context.ownerId,
-        runId
-      );
-      const taskState = parseTaskState(latestCheckpoint?.task_state);
+
+      // 0. Validate checkpoint integrity and reconcile any interrupted operations / expired lease
+      const reconcileReport = await this.recoveryEngine.prepareAndReconcile({
+        client: this.client,
+        artifactStorage: this.artifactStorage,
+        run,
+        ownerId: context.ownerId,
+        recoveredExpiredLease: lease.recoveredExpiredLease,
+        parseTaskStateFn: parseTaskState,
+        usage,
+        definition,
+        limits,
+      });
+
+      usage = enforceMonotonicUsage(usage, reconcileReport.usage);
+      const recoveryEvents: PendingRunEvent[] = [...reconcileReport.events];
+
+      if (!reconcileReport.safeToContinue) {
+        const failStatus: RunStatus =
+          reconcileReport.targetTerminalStatus ?? "failed";
+        const cfgCommit = buildConfigCommitFields(null, run.harness_config);
+        const failRes = await commitRunAdvanceForOwner(this.client, {
+          runId,
+          ownerId: context.ownerId,
+          leaseToken,
+          nextStatus: failStatus,
+          nextStage: failStatus === "awaiting_approval" ? "evaluating" : "finalizing",
+          usageCounters: usage as unknown as Record<string, unknown>,
+          totalSteps: usage.stepsExecuted,
+          totalTokens: usage.totalTokens,
+          totalToolCalls: usage.logicalToolCalls,
+          markCompleted: failStatus === "failed" || failStatus === "partially_completed",
+          errorInfo: {
+            code: "CHECKPOINT_OR_RECOVERY_HALTED",
+            message:
+              reconcileReport.failureReason ??
+              "Run cannot continue safely after recovery validation.",
+          },
+          events: [
+            ...recoveryEvents,
+            buildRunEvent(
+              failStatus === "awaiting_approval" ? "approval_required" : "run_failed",
+              reconcileReport.failureReason ?? "Recovery halted run safely."
+            ),
+            buildRunEvent("checkpoint_saved", "Saved recovery halt checkpoint."),
+          ],
+          checkpoint: {
+            completed_step_index: usage.stepsExecuted,
+            harness_config: cfgCommit.checkpointHarnessConfig,
+            task_state: reconcileReport.taskState as unknown as Record<string, unknown>,
+          },
+        });
+        committed = true;
+        return {
+          run: failRes.run,
+          outcome: failStatus as AdvanceResult["outcome"],
+          stepId: null,
+          message:
+            reconcileReport.failureReason ??
+            "Checkpoint recovery blocked unsafe continuation.",
+        };
+      }
+
+      if (run.status === "paused") {
+        recoveryEvents.push(
+          buildRunResumedEvent({
+            fromStatus: "paused",
+            checkpointSequence: reconcileReport.checkpointSequence,
+          })
+        );
+      }
+
+      const taskState = reconcileReport.taskState;
       latestTaskState = taskState;
 
       const registry = this.toolGateway.getRegistry();
@@ -528,8 +701,12 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
       };
       latestTaskState = workingTaskState;
 
-      // 1. Stop immediately if cancellation was requested or caller aborted.
-      if (run.cancellation_requested || context.abortSignal?.aborted) {
+      // 1. Stop immediately if cancellation was requested (outside an already-paused resume) or caller aborted.
+      if (
+        (run.cancellation_requested && run.status !== "paused") ||
+        context.abortSignal?.aborted
+      ) {
+        const cfgCommit = buildConfigCommitFields(activeConfig, run.harness_config);
         const res = await commitRunAdvanceForOwner(this.client, {
           runId,
           ownerId: context.ownerId,
@@ -542,13 +719,16 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
           totalToolCalls: usage.logicalToolCalls,
           markCompleted: true,
           events: [
+            ...recoveryEvents,
             buildRunEvent("run_stopped", "Run stopped due to cancellation."),
             buildRunEvent("checkpoint_saved", "Final stopped checkpoint saved."),
           ],
+          harnessConfig: cfgCommit.harnessConfig,
+          harnessConfigVersion: cfgCommit.harnessConfigVersion,
           checkpoint: {
             completed_step_index: usage.stepsExecuted,
-            harness_config: run.harness_config,
-            task_state: taskState as unknown as Record<string, unknown>,
+            harness_config: cfgCommit.checkpointHarnessConfig,
+            task_state: workingTaskState as unknown as Record<string, unknown>,
           },
         });
         committed = true;
@@ -577,15 +757,23 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
         };
       }
 
-      // 3. Check deterministic budget before starting work.
-      const preBudget = checkBudgetForNextStep(limits, usage);
+      // 3. Evaluate comprehensive Resource Governor run limits before work.
+      const preBudget = this.resourceGovernor.evaluateRunLimits({
+        baseLimits: limits,
+        usage,
+        plannedModelAttempts: 1,
+      });
+      for (const warn of preBudget.warnings) {
+        recoveryEvents.push(buildResourceWarningEvent(warn));
+      }
       if (!preBudget.allowed) {
         const hasUsefulWork =
-          taskState.generatedArtifactIds.length > 0 ||
-          taskState.observations.some((o) => o.status === "completed");
+          workingTaskState.generatedArtifactIds.length > 0 ||
+          workingTaskState.observations.some((o) => o.status === "completed");
         const terminalStatus: RunStatus = hasUsefulWork
           ? "partially_completed"
           : "failed";
+        const cfgCommit = buildConfigCommitFields(activeConfig, run.harness_config);
         const res = await commitRunAdvanceForOwner(this.client, {
           runId,
           ownerId: context.ownerId,
@@ -603,6 +791,7 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
             metric: preBudget.exceededMetric,
           },
           events: [
+            ...recoveryEvents,
             buildRunEvent(
               "budget_exceeded",
               preBudget.reason ?? "Resource budget exceeded.",
@@ -616,10 +805,12 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
             ),
             buildRunEvent("checkpoint_saved", "Terminal checkpoint saved."),
           ],
+          harnessConfig: cfgCommit.harnessConfig,
+          harnessConfigVersion: cfgCommit.harnessConfigVersion,
           checkpoint: {
             completed_step_index: usage.stepsExecuted,
-            harness_config: run.harness_config,
-            task_state: taskState as unknown as Record<string, unknown>,
+            harness_config: cfgCommit.checkpointHarnessConfig,
+            task_state: workingTaskState as unknown as Record<string, unknown>,
           },
         });
         committed = true;
@@ -632,11 +823,51 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
       }
 
       // 4. Automatic Task Analysis + Planning phase when no plan exists yet.
-      if (!taskState.plan) {
+      if (!workingTaskState.plan) {
         const events: PendingRunEvent[] = [
+          ...recoveryEvents,
           buildRunEvent("analysis_started", "Analyzing user request and agent capabilities."),
         ];
 
+        const planOpKey = `${runId}-plan-${usage.modelCalls + 1}`;
+        activeOperationLabel = "planning";
+        const planReservation = await this.resourceGovernor.reserveOperation({
+          client: this.client,
+          request: {
+            runId,
+            ownerId: context.ownerId,
+            leaseToken,
+            stepSequence: usage.stepsExecuted + 1,
+            operationKey: planOpKey,
+            operationType: "planning",
+            reserveModelAttempts: 2,
+          },
+        });
+        if (!planReservation.reserved) {
+          return commitQuotaPause({
+            scope: planReservation.scope ?? "session",
+            metric: planReservation.quotaMetric ?? "model_attempts",
+            reason:
+              planReservation.reason ??
+              "Quota limit reached before planning dispatch.",
+            eventsSoFar: events,
+            stateSnapshot: workingTaskState,
+            cfg: activeConfig,
+          });
+        }
+        activeOperationId = planReservation.operation?.id ?? null;
+        events.push(
+          buildResourceReservedEvent({
+            operationKey: planOpKey,
+            operationType: "planning",
+            modelAttempts: 2,
+            toolAttempts: 0,
+            searches: 0,
+            webpageReads: 0,
+          })
+        );
+
+        const tokensBeforePlan = usage.totalTokens;
         const analysisRes = await analyzeTask({
           aiGateway: this.aiGateway,
           definition,
@@ -654,6 +885,18 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
           refreshedBeforePlan?.cancellation_requested ||
           context.abortSignal?.aborted
         ) {
+          if (activeOperationId) {
+            await this.resourceGovernor.reconcileOperation({
+              client: this.client,
+              operationId: activeOperationId,
+              ownerId: context.ownerId,
+              status: "failed",
+              failureInfo: { code: "CANCELLED_DURING_PLANNING" },
+              tokensDelta: usage.totalTokens - tokensBeforePlan,
+            });
+            activeOperationId = null;
+          }
+          const cfgCommit = buildConfigCommitFields(activeConfig, run.harness_config);
           const stoppedRes = await commitRunAdvanceForOwner(this.client, {
             runId,
             ownerId: context.ownerId,
@@ -669,11 +912,13 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
               ...events,
               buildRunEvent("run_stopped", "Run stopped during planning."),
             ],
+            harnessConfig: cfgCommit.harnessConfig,
+            harnessConfigVersion: cfgCommit.harnessConfigVersion,
             checkpoint: {
               completed_step_index: usage.stepsExecuted,
-              harness_config: run.harness_config,
+              harness_config: cfgCommit.checkpointHarnessConfig,
               task_state: {
-                ...taskState,
+                ...workingTaskState,
                 analysis: analysisRes.analysis,
               } as unknown as Record<string, unknown>,
             },
@@ -701,6 +946,25 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
           abortSignal: context.abortSignal,
         });
         usage = addModelUsage(usage, planRes.usage, planRes.attemptCount);
+
+        if (activeOperationId) {
+          await this.resourceGovernor.reconcileOperation({
+            client: this.client,
+            operationId: activeOperationId,
+            ownerId: context.ownerId,
+            status: "succeeded",
+            tokensDelta: usage.totalTokens - tokensBeforePlan,
+          });
+          events.push(
+            buildResourceUsageRecordedEvent({
+              operationKey: planOpKey,
+              modelAttemptsUsed: analysisRes.attemptCount + planRes.attemptCount,
+              toolAttemptsUsed: 0,
+              totalTokens: usage.totalTokens - tokensBeforePlan,
+            })
+          );
+          activeOperationId = null;
+        }
 
         const plannedState: RunTaskState = {
           ...workingTaskState,
@@ -763,6 +1027,95 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
           .getModelToolDescriptions(definition.enabledTools)
           .map((t) => t.name);
 
+        const replanLimitCheck = this.resourceGovernor.evaluateRunLimits({
+          baseLimits: limits,
+          usage,
+          isReplan: true,
+        });
+        if (!replanLimitCheck.allowed) {
+          const hasUsefulWork =
+            workingTaskState.generatedArtifactIds.length > 0 ||
+            workingTaskState.observations.some((o) => o.status === "completed");
+          const termStatus: RunStatus = hasUsefulWork
+            ? "partially_completed"
+            : "failed";
+          const cfgCommit = buildConfigCommitFields(activeConfig, run.harness_config);
+          const replanStop = await commitRunAdvanceForOwner(this.client, {
+            runId,
+            ownerId: context.ownerId,
+            leaseToken,
+            nextStatus: termStatus,
+            nextStage: "finalizing",
+            usageCounters: usage as unknown as Record<string, unknown>,
+            totalSteps: usage.stepsExecuted,
+            totalTokens: usage.totalTokens,
+            totalToolCalls: usage.logicalToolCalls,
+            markCompleted: true,
+            errorInfo: {
+              code: "BUDGET_EXCEEDED",
+              message: replanLimitCheck.reason ?? "Replan limit reached.",
+              metric: replanLimitCheck.exceededMetric,
+            },
+            events: [
+              ...recoveryEvents,
+              buildQuotaExceededEvent({
+                scope: "run",
+                metric: replanLimitCheck.exceededMetric ?? "maxReplans",
+                reason: replanLimitCheck.reason ?? "Replan limit reached.",
+              }),
+              buildRunEvent(
+                termStatus === "partially_completed"
+                  ? "run_partially_completed"
+                  : "run_failed",
+                replanLimitCheck.reason ?? "Replan limit reached."
+              ),
+              buildRunEvent("checkpoint_saved", "Terminal checkpoint saved."),
+            ],
+            harnessConfig: cfgCommit.harnessConfig,
+            harnessConfigVersion: cfgCommit.harnessConfigVersion,
+            checkpoint: {
+              completed_step_index: usage.stepsExecuted,
+              harness_config: cfgCommit.checkpointHarnessConfig,
+              task_state: workingTaskState as unknown as Record<string, unknown>,
+            },
+          });
+          committed = true;
+          return {
+            run: replanStop.run,
+            outcome: termStatus,
+            stepId: null,
+            message: replanLimitCheck.reason ?? "Replan limit reached.",
+          };
+        }
+
+        const replanOpKey = `${runId}-replan-${(workingTaskState.replanCount ?? 0) + 1}`;
+        activeOperationLabel = "replanning";
+        const replanReservation = await this.resourceGovernor.reserveOperation({
+          client: this.client,
+          request: {
+            runId,
+            ownerId: context.ownerId,
+            leaseToken,
+            stepSequence: usage.stepsExecuted + 1,
+            operationKey: replanOpKey,
+            operationType: "replanning",
+            reserveModelAttempts: 1,
+          },
+        });
+        if (!replanReservation.reserved) {
+          return commitQuotaPause({
+            scope: replanReservation.scope ?? "session",
+            metric: replanReservation.quotaMetric ?? "model_attempts",
+            reason:
+              replanReservation.reason ?? "Quota reached before replanning.",
+            eventsSoFar: recoveryEvents,
+            stateSnapshot: workingTaskState,
+            cfg: activeConfig,
+          });
+        }
+        activeOperationId = replanReservation.operation?.id ?? null;
+
+        const tokensBeforeReplan = usage.totalTokens;
         const replanRes = await replanExecution({
           aiGateway: this.aiGateway,
           definition,
@@ -779,6 +1132,21 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
 
         if (replanRes.usedModel) {
           usage = addModelUsage(usage, replanRes.usage, replanRes.attemptCount);
+        }
+        usage = {
+          ...usage,
+          replansUsed: (usage.replansUsed ?? 0) + 1,
+        };
+
+        if (activeOperationId) {
+          await this.resourceGovernor.reconcileOperation({
+            client: this.client,
+            operationId: activeOperationId,
+            ownerId: context.ownerId,
+            status: "succeeded",
+            tokensDelta: usage.totalTokens - tokensBeforeReplan,
+          });
+          activeOperationId = null;
         }
 
         const nextReplanState: RunTaskState = {
@@ -812,6 +1180,7 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
         };
 
         const replanEvents: PendingRunEvent[] = [
+          ...recoveryEvents,
           buildPlanRevisedEvent({
             reason: replanRes.summary,
             previousStepCount: currentPlan.steps.length,
@@ -867,7 +1236,7 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
       workingTaskState.stateDigest = currentStateDigest;
       latestTaskState = workingTaskState;
 
-      const events: PendingRunEvent[] = [];
+      const events: PendingRunEvent[] = [...recoveryEvents];
 
       if (this.executionMode === "dynamic" && activeConfig) {
         const adapted = this.adaptationController.adaptBeforeDecision({
@@ -999,7 +1368,42 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
         userPrompt = basicPrompt.userPrompt;
       }
 
+      const decisionOpKey = `${runId}-decision-${usage.modelCalls + 1}`;
+      activeOperationLabel = "model_decision";
+      const modelReserve = await this.resourceGovernor.reserveOperation({
+        client: this.client,
+        request: {
+          runId,
+          ownerId: context.ownerId,
+          leaseToken,
+          stepSequence: usage.stepsExecuted + 1,
+          operationKey: decisionOpKey,
+          operationType: "model_decision",
+          reserveModelAttempts: 1,
+        },
+      });
+      if (!modelReserve.reserved) {
+        return commitQuotaPause({
+          scope: modelReserve.scope ?? "session",
+          metric: modelReserve.quotaMetric ?? "model_attempts",
+          reason:
+            modelReserve.reason ??
+            "Capacity quota reached before requesting next model decision.",
+          eventsSoFar: events,
+          stateSnapshot: workingTaskState,
+          cfg: activeConfig,
+        });
+      }
+      activeOperationId = modelReserve.operation?.id ?? null;
       events.push(
+        buildResourceReservedEvent({
+          operationKey: decisionOpKey,
+          operationType: "model_decision",
+          modelAttempts: 1,
+          toolAttempts: 0,
+          searches: 0,
+          webpageReads: 0,
+        }),
         buildRunEvent("model_requested", "Requesting next structured decision.", {
           stage: currentStage,
           stepIndex: usage.stepsExecuted + 1,
@@ -1007,6 +1411,7 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
         })
       );
 
+      const tokensBeforeDecision = usage.totalTokens;
       const decisionResponse = await this.aiGateway.generateStructured<AgentDecision>({
         modelId: definition.modelConfig.modelId,
         systemInstruction,
@@ -1025,6 +1430,24 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
         decisionResponse.usage,
         decisionResponse.attemptCount
       );
+      if (activeOperationId) {
+        await this.resourceGovernor.reconcileOperation({
+          client: this.client,
+          operationId: activeOperationId,
+          ownerId: context.ownerId,
+          status: "succeeded",
+          tokensDelta: usage.totalTokens - tokensBeforeDecision,
+        });
+        events.push(
+          buildResourceUsageRecordedEvent({
+            operationKey: decisionOpKey,
+            modelAttemptsUsed: decisionResponse.attemptCount,
+            toolAttemptsUsed: 0,
+            totalTokens: usage.totalTokens - tokensBeforeDecision,
+          })
+        );
+        activeOperationId = null;
+      }
       workingTaskState.lastActualInputTokens =
         decisionResponse.usage?.inputTokens ?? workingTaskState.lastActualInputTokens ?? null;
       latestTaskState = workingTaskState;
@@ -1289,7 +1712,11 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
           targetTool.riskLevel !== "destructive" &&
           !targetTool.requiresApproval &&
           !targetTool.inputSchema.safeParse(decision.arguments).success &&
-          checkBudgetForNextStep(limits, usage).allowed
+          this.resourceGovernor.evaluateRunLimits({
+            baseLimits: limits,
+            usage,
+            plannedModelAttempts: 1,
+          }).allowed
         ) {
           try {
             zodSchemaToProviderJsonSchema(
@@ -1609,6 +2036,128 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
         }
       }
 
+      const toolCheck = this.resourceGovernor.evaluateRunLimits({
+        baseLimits: limits,
+        usage,
+        toolId: resolvedDecision.toolName,
+        plannedToolAttempts: 1,
+      });
+      if (!toolCheck.allowed) {
+        const hasUsefulWork =
+          workingTaskState.generatedArtifactIds.length > 0 ||
+          workingTaskState.observations.some((o) => o.status === "completed");
+        const terminalStatus: RunStatus = hasUsefulWork
+          ? "partially_completed"
+          : "failed";
+        const cfgCommit = buildConfigCommitFields(activeConfig, run.harness_config);
+        const limitRes = await commitRunAdvanceForOwner(this.client, {
+          runId,
+          ownerId: context.ownerId,
+          leaseToken,
+          nextStatus: terminalStatus,
+          nextStage: "finalizing",
+          usageCounters: usage as unknown as Record<string, unknown>,
+          totalSteps: usage.stepsExecuted,
+          totalTokens: usage.totalTokens,
+          totalToolCalls: usage.logicalToolCalls,
+          markCompleted: true,
+          errorInfo: {
+            code: "BUDGET_EXCEEDED",
+            message: toolCheck.reason ?? "Tool resource budget exceeded.",
+          },
+          events: [
+            ...events,
+            buildRunEvent(
+              "budget_exceeded",
+              toolCheck.reason ?? "Tool resource budget exceeded.",
+              { toolName: resolvedDecision.toolName, metric: toolCheck.exceededMetric }
+            ),
+            buildRunEvent(
+              terminalStatus === "partially_completed"
+                ? "run_partially_completed"
+                : "run_failed",
+              `Run ended as ${terminalStatus} after tool budget limit.`
+            ),
+            buildRunEvent("checkpoint_saved", "Terminal checkpoint saved."),
+          ],
+          harnessConfig: cfgCommit.harnessConfig,
+          harnessConfigVersion: cfgCommit.harnessConfigVersion,
+          checkpoint: {
+            completed_step_index: usage.stepsExecuted,
+            harness_config: cfgCommit.checkpointHarnessConfig,
+            task_state: workingTaskState as unknown as Record<string, unknown>,
+          },
+        });
+        committed = true;
+        return {
+          run: limitRes.run,
+          outcome: terminalStatus,
+          stepId: null,
+          message: toolCheck.reason ?? "Tool resource budget exceeded.",
+        };
+      }
+
+      const stepInvocationId = `${runId}-step-${nextStepSeq}`;
+      const toolOpKey = stepInvocationId;
+      activeOperationLabel = `tool:${resolvedDecision.toolName}`;
+      const toolMeta: Record<string, unknown> = {};
+      if (typeof resolvedDecision.arguments.filename === "string") {
+        toolMeta.filename = resolvedDecision.arguments.filename;
+      }
+      if (resolvedDecision.toolName === "generate_spreadsheet") {
+        toolMeta.fileFormat = "xlsx";
+        toolMeta.mimeType =
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+      } else if (resolvedDecision.toolName === "generate_report") {
+        toolMeta.fileFormat = "md";
+        toolMeta.mimeType = "text/markdown";
+      } else if (resolvedDecision.toolName === "delete_artifact") {
+        toolMeta.destructive = true;
+      }
+
+      const toolReserve = await this.resourceGovernor.reserveOperation({
+        client: this.client,
+        request: {
+          runId,
+          ownerId: context.ownerId,
+          leaseToken,
+          stepSequence: nextStepSeq,
+          operationKey: toolOpKey,
+          operationType: "tool_execution",
+          toolName: resolvedDecision.toolName,
+          actionFingerprint,
+          idempotencyKey: stepInvocationId,
+          metadata: toolMeta,
+          reserveModelAttempts: 0,
+          reserveToolAttempts: 1,
+          reserveSearches: resolvedDecision.toolName === "web_search" ? 1 : 0,
+          reserveWebpageReads: resolvedDecision.toolName === "read_webpage" ? 1 : 0,
+        },
+      });
+      if (!toolReserve.reserved) {
+        return commitQuotaPause({
+          scope: toolReserve.scope ?? "session",
+          metric: toolReserve.quotaMetric ?? "tool_attempts",
+          reason:
+            toolReserve.reason ??
+            `Capacity quota reached before executing "${resolvedDecision.toolName}".`,
+          eventsSoFar: events,
+          stateSnapshot: workingTaskState,
+          cfg: activeConfig,
+        });
+      }
+      activeOperationId = toolReserve.operation?.id ?? null;
+      events.push(
+        buildResourceReservedEvent({
+          operationKey: toolOpKey,
+          operationType: "tool_execution",
+          modelAttempts: 0,
+          toolAttempts: 1,
+          searches: resolvedDecision.toolName === "web_search" ? 1 : 0,
+          webpageReads: resolvedDecision.toolName === "read_webpage" ? 1 : 0,
+        })
+      );
+
       const toolOutcome = await handleCallToolDecision({
         decision: resolvedDecision,
         ownerId: context.ownerId,
@@ -1751,6 +2300,14 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
       // Executed via ToolGateway
       const toolResult = toolOutcome.toolResult!;
       const succeeded = toolResult.status === "success";
+      const producedFileSize =
+        succeeded &&
+        typeof toolResult.data === "object" &&
+        toolResult.data !== null &&
+        typeof (toolResult.data as Record<string, unknown>).fileSize === "number"
+          ? ((toolResult.data as Record<string, unknown>).fileSize as number)
+          : 0;
+
       usage = {
         ...usage,
         stepsExecuted: usage.stepsExecuted + 1,
@@ -1763,7 +2320,32 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
           (resolvedDecision.toolName === "read_webpage" ? 1 : 0),
         cumulativeToolDurationMs:
           usage.cumulativeToolDurationMs + toolResult.durationMs,
+        totalArtifactBytes: (usage.totalArtifactBytes ?? 0) + producedFileSize,
       };
+
+      if (activeOperationId) {
+        await this.resourceGovernor.reconcileOperation({
+          client: this.client,
+          operationId: activeOperationId,
+          ownerId: context.ownerId,
+          status: succeeded ? "succeeded" : "failed",
+          artifactId: toolOutcome.artifactId ?? null,
+          evidenceCount: toolOutcome.evidenceRows.length,
+          failureInfo:
+            !succeeded && toolResult.error
+              ? (toolResult.error as unknown as Record<string, unknown>)
+              : null,
+        });
+        events.push(
+          buildResourceUsageRecordedEvent({
+            operationKey: toolOpKey,
+            modelAttemptsUsed: 0,
+            toolAttemptsUsed: toolResult.attemptCount,
+            totalTokens: 0,
+          })
+        );
+        activeOperationId = null;
+      }
 
       const nextArtifacts = toolOutcome.artifactId
         ? Array.from(
@@ -1941,27 +2523,89 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
         message: toolOutcome.observation?.summary ?? "Tool executed.",
       };
     } catch (error) {
-      // Attempt safe failure transition if we still hold a valid lease and haven't committed.
+      // Attempt safe failure or pause classification if we still hold a valid lease and haven't committed.
       if (!committed) {
         try {
+          if (activeOperationId) {
+            await this.resourceGovernor
+              .reconcileOperation({
+                client: this.client,
+                operationId: activeOperationId,
+                ownerId: context.ownerId,
+                status: "outcome_unknown",
+                failureInfo: {
+                  code: "INTERRUPTED_OR_ERRORED",
+                  message:
+                    error instanceof Error
+                      ? error.message.slice(0, 200)
+                      : "Operation threw before completion.",
+                },
+              })
+              .catch(() => {});
+          }
+
+          const hasUsefulWork =
+            latestTaskState.generatedArtifactIds.length > 0 ||
+            latestTaskState.observations.some((o) => o.status === "completed");
+          const evalErr = this.recoveryEngine.evaluateRuntimeError({
+            error,
+            operationLabel: activeOperationLabel,
+            hasRemainingBudget: usage.stepsExecuted < 25 && usage.modelCalls < 30,
+            hasUsefulCommittedWork: hasUsefulWork,
+            priorRecoveryAttempts: usage.recoveryOperationsUsed ?? 0,
+            maxRecoveryAttempts: 5,
+          });
+
+          const isRecoverablePause =
+            evalErr.decision.targetTerminalStatus === "paused" ||
+            evalErr.decision.strategy === "pause_safely" ||
+            evalErr.decision.strategy === "wait_provider_backoff" ||
+            evalErr.decision.shouldContinue;
+
+          const nextStatusOnError: RunStatus = isRecoverablePause
+            ? "paused"
+            : hasUsefulWork &&
+                (evalErr.decision.category === "BUDGET_EXHAUSTED" ||
+                  evalErr.decision.category === "CONTEXT_OVERFLOW")
+              ? "partially_completed"
+              : "failed";
+
           const safeMessage =
             error instanceof Error ? error.message.slice(0, 300) : "Orchestrator advance error.";
           const cfgCommit = buildConfigCommitFields(latestConfig, run.harness_config);
-          await commitRunAdvanceForOwner(this.client, {
+          const errCommitRes = await commitRunAdvanceForOwner(this.client, {
             runId,
             ownerId: context.ownerId,
             leaseToken,
-            nextStatus: "failed",
-            nextStage: "finalizing",
-            usageCounters: usage as unknown as Record<string, unknown>,
+            nextStatus: nextStatusOnError,
+            nextStage: nextStatusOnError === "paused" ? "evaluating" : "finalizing",
+            usageCounters: {
+              ...usage,
+              recoveryOperationsUsed: (usage.recoveryOperationsUsed ?? 0) + 1,
+            } as unknown as Record<string, unknown>,
             totalSteps: usage.stepsExecuted,
             totalTokens: usage.totalTokens,
             totalToolCalls: usage.logicalToolCalls,
-            markCompleted: true,
-            errorInfo: { code: "ORCHESTRATOR_ERROR", message: safeMessage },
+            markCompleted:
+              nextStatusOnError === "failed" ||
+              nextStatusOnError === "partially_completed",
+            errorInfo: isRecoverablePause
+              ? null
+              : {
+                  code: evalErr.decision.category,
+                  message: safeMessage,
+                },
             events: [
-              buildRunEvent("run_failed", safeMessage),
-              buildRunEvent("checkpoint_saved", "Saved failure checkpoint."),
+              evalErr.event,
+              buildRunEvent(
+                nextStatusOnError === "paused"
+                  ? "run_paused"
+                  : nextStatusOnError === "partially_completed"
+                    ? "run_partially_completed"
+                    : "run_failed",
+                safeMessage
+              ),
+              buildRunEvent("checkpoint_saved", "Saved recovery error checkpoint."),
             ],
             harnessConfig: cfgCommit.harnessConfig,
             harnessConfigVersion: cfgCommit.harnessConfigVersion,
@@ -1972,6 +2616,14 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
             },
           });
           committed = true;
+          if (nextStatusOnError === "paused") {
+            return {
+              run: errCommitRes.run,
+              outcome: "paused",
+              stepId: null,
+              message: safeMessage,
+            };
+          }
         } catch {
           // Fall through to lease release in finally
         }

@@ -61,7 +61,10 @@ export function evaluateBasicCompletion(params: {
     }
   }
 
-  const anySuccessfulStep = steps.some((s) => s.status === "completed");
+  const anySuccessfulStep =
+    steps.some((s) => s.status === "completed") ||
+    (taskState.observations.some((o) => o.status === "completed") &&
+      readyArtifacts.length > 0);
   if (!anySuccessfulStep) {
     reasons.push("At least one successful tool execution step is required before completion.");
   }

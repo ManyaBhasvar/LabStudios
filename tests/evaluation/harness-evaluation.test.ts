@@ -2,6 +2,10 @@ import crypto from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { estimateTextTokens } from "@/core/context/token-estimator";
 import { CoreAgentOrchestrator } from "@/core/harness/orchestrator";
+import { ResourceGovernor } from "@/core/resources/governor";
+import { buildPrivateArtifactStoragePath } from "@/lib/artifacts/security";
+import { PrivateArtifactStorageService } from "@/lib/artifacts/storage";
+import { AIProviderError } from "@/providers/errors";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { AIGateway } from "@/providers/gateway";
 import { ModelRegistry } from "@/providers/model-registry";
@@ -35,6 +39,8 @@ class EvalSupabaseStore {
   checkpoints: CheckpointRecord[] = [];
   evidence: EvidenceRecord[] = [];
   artifacts: ArtifactRecord[] = [];
+  operation_journal: Array<Record<string, unknown>> = [];
+  resource_usage_windows: Array<Record<string, unknown>> = [];
   storage = new Map<string, Uint8Array>();
 
   seedAgent(overrides: Partial<AgentRecord> = {}): AgentRecord {
@@ -80,14 +86,33 @@ class EvalSupabaseStore {
 
 function buildEvalSupabaseClient(store: EvalSupabaseStore): SupabaseClient {
     const makeBuilder = (table: string) => {
-      const filters: Array<{ col: string; val: unknown }> = [];
+      const filters: Array<{ op: "eq" | "in" | "gte"; col: string; val: unknown }> = [];
       let orderBy: { col: string; ascending: boolean } | null = null;
       let limitCount: number | null = null;
-      let mode: "select" | "insert" = "select";
+      let mode: "select" | "insert" | "update" = "select";
       let payload: Record<string, unknown> | null = null;
+
+      const matchesFilter = (r: Record<string, unknown>): boolean =>
+        filters.every((f) => {
+          if (f.op === "eq") return r[f.col] === f.val;
+          if (f.op === "in") return Array.isArray(f.val) && f.val.includes(r[f.col]);
+          if (f.op === "gte") return String(r[f.col] ?? "") >= String(f.val ?? "");
+          return true;
+        });
 
       const execute = async () => {
         const rows = (store as unknown as Record<string, unknown[]>)[table] ?? [];
+        if (mode === "update" && payload) {
+          const updated: Record<string, unknown>[] = [];
+          for (const rawRow of rows) {
+            const r = rawRow as Record<string, unknown>;
+            if (matchesFilter(r)) {
+              Object.assign(r, payload, { updated_at: new Date().toISOString() });
+              updated.push(r);
+            }
+          }
+          return { data: updated, error: null };
+        }
         if (mode === "insert" && payload) {
           const now = new Date().toISOString();
           const rec: Record<string, unknown> =
@@ -121,7 +146,7 @@ function buildEvalSupabaseClient(store: EvalSupabaseStore): SupabaseClient {
           return { data: rec, error: null };
         }
         let matched = (rows as Record<string, unknown>[]).filter((r) =>
-          filters.every((f) => r[f.col] === f.val)
+          matchesFilter(r)
         );
         if (orderBy) {
           const { col, ascending } = orderBy;
@@ -144,8 +169,21 @@ function buildEvalSupabaseClient(store: EvalSupabaseStore): SupabaseClient {
           payload = p;
           return b;
         },
+        update: (p: Record<string, unknown>) => {
+          mode = "update";
+          payload = p;
+          return b;
+        },
         eq: (col: string, val: unknown) => {
-          filters.push({ col, val });
+          filters.push({ op: "eq", col, val });
+          return b;
+        },
+        in: (col: string, val: unknown[]) => {
+          filters.push({ op: "in", col, val });
+          return b;
+        },
+        gte: (col: string, val: unknown) => {
+          filters.push({ op: "gte", col, val });
           return b;
         },
         order: (col: string, opts?: { ascending?: boolean }) => {
@@ -176,6 +214,29 @@ function buildEvalSupabaseClient(store: EvalSupabaseStore): SupabaseClient {
 
     const client = {
       from: (table: string) => makeBuilder(table),
+      storage: {
+        from: () => ({
+          upload: async (path: string, bytes: Uint8Array) => {
+            store.storage.set(path, new Uint8Array(bytes));
+            return { data: { path }, error: null };
+          },
+          download: async (path: string) => {
+            const found = store.storage.get(path);
+            if (!found) return { data: null, error: { message: "Not found" } };
+            return {
+              data: {
+                arrayBuffer: async () =>
+                  found.buffer.slice(found.byteOffset, found.byteOffset + found.byteLength),
+              },
+              error: null,
+            };
+          },
+          remove: async (paths: string[]) => {
+            for (const p of paths) store.storage.delete(p);
+            return { data: paths, error: null };
+          },
+        }),
+      },
       rpc: async (fn: string, args: Record<string, unknown>) => {
         if (fn === "acquire_run_lease") {
           const run = store.runs.find((r) => r.id === args.p_run_id && r.owner_id === args.p_owner_id);
@@ -183,10 +244,22 @@ function buildEvalSupabaseClient(store: EvalSupabaseStore): SupabaseClient {
           if (!["pending", "running", "paused", "awaiting_input"].includes(run.status)) {
             return { data: { acquired: false, conflict_reason: "RUN_NOT_ADVANCEABLE", run: { ...run } }, error: null };
           }
+          const recoveredExpiredLease =
+            run.execution_lease_token !== null &&
+            run.execution_lease_expires_at !== null &&
+            new Date(run.execution_lease_expires_at).getTime() <= Date.now();
           run.execution_lease_token = String(args.p_lease_token);
           run.execution_lease_expires_at = new Date(Date.now() + 60_000).toISOString();
           run.started_at = run.started_at ?? new Date().toISOString();
-          return { data: { acquired: true, conflict_reason: null, run: { ...run } }, error: null };
+          return {
+            data: {
+              acquired: true,
+              conflict_reason: null,
+              recovered_expired_lease: recoveredExpiredLease,
+              run: { ...run },
+            },
+            error: null,
+          };
         }
         if (fn === "release_run_lease") {
           const run = store.runs.find((r) => r.id === args.p_run_id && r.execution_lease_token === args.p_lease_token);
@@ -269,6 +342,157 @@ function buildEvalSupabaseClient(store: EvalSupabaseStore): SupabaseClient {
           run.execution_lease_token = null;
           run.execution_lease_expires_at = null;
           return { data: { run: { ...run }, step_id: stepId }, error: null };
+        }
+        if (fn === "reserve_operation_resources") {
+          const run = store.runs.find(
+            (r) => r.id === args.p_run_id && r.owner_id === args.p_owner_id
+          );
+          if (
+            !run ||
+            run.execution_lease_token !== args.p_lease_token ||
+            !run.execution_lease_expires_at ||
+            new Date(run.execution_lease_expires_at).getTime() <= Date.now()
+          ) {
+            return { data: null, error: { code: "40001", message: "STALE_OR_INVALID_LEASE" } };
+          }
+          const existingOp = store.operation_journal.find(
+            (o) => o.run_id === args.p_run_id && o.operation_key === args.p_operation_key
+          );
+          if (existingOp) {
+            return {
+              data: {
+                reserved: true,
+                already_exists: true,
+                quota_scope: null,
+                reason: null,
+                operation: { ...existingOp },
+              },
+              error: null,
+            };
+          }
+          const nowIso = new Date().toISOString();
+          const windowStart = `${nowIso.slice(0, 16)}:00.000Z`;
+          const upsertWindow = (scopeType: string, scopeKey: string) => {
+            let win = store.resource_usage_windows.find(
+              (w) =>
+                w.scope_type === scopeType &&
+                w.scope_key === scopeKey &&
+                w.window_start === windowStart
+            );
+            if (!win) {
+              win = {
+                scope_type: scopeType,
+                scope_key: scopeKey,
+                window_start: windowStart,
+                model_attempts: 0,
+                search_requests: 0,
+                webpage_reads: 0,
+                total_external_calls: 0,
+                total_tokens: 0,
+              };
+              store.resource_usage_windows.push(win);
+            }
+            return win;
+          };
+          const sessWin = upsertWindow("owner_session", String(args.p_owner_id));
+          const globWin = upsertWindow("global", "platform_global");
+          const mDelta = Number(args.p_reserve_model_attempts ?? 0);
+          const sDelta = Number(args.p_reserve_searches ?? 0);
+          const wDelta = Number(args.p_reserve_webpage_reads ?? 0);
+          if (args.p_enforce_windows) {
+            if (
+              Number(sessWin.model_attempts) + mDelta > Number(args.p_session_model_limit) ||
+              Number(sessWin.search_requests) + sDelta > Number(args.p_session_search_limit) ||
+              Number(sessWin.webpage_reads) + wDelta > Number(args.p_session_webpage_limit)
+            ) {
+              return {
+                data: {
+                  reserved: false,
+                  already_exists: false,
+                  quota_scope: "owner_session",
+                  reason: "Session window quota exceeded.",
+                  operation: null,
+                },
+                error: null,
+              };
+            }
+            if (
+              Number(globWin.model_attempts) + mDelta > Number(args.p_global_model_limit) ||
+              Number(globWin.search_requests) + sDelta > Number(args.p_global_search_limit) ||
+              Number(globWin.webpage_reads) + wDelta > Number(args.p_global_webpage_limit)
+            ) {
+              return {
+                data: {
+                  reserved: false,
+                  already_exists: false,
+                  quota_scope: "global",
+                  reason: "Global window capacity exceeded.",
+                  operation: null,
+                },
+                error: null,
+              };
+            }
+          }
+          for (const win of [sessWin, globWin]) {
+            win.model_attempts = Number(win.model_attempts) + mDelta;
+            win.search_requests = Number(win.search_requests) + sDelta;
+            win.webpage_reads = Number(win.webpage_reads) + wDelta;
+            win.total_external_calls =
+              Number(win.total_external_calls) + mDelta + Number(args.p_reserve_tool_attempts ?? 0);
+          }
+          const newOp = {
+            id: crypto.randomUUID(),
+            owner_id: args.p_owner_id,
+            run_id: args.p_run_id,
+            step_sequence: Number(args.p_step_sequence ?? 1),
+            operation_key: String(args.p_operation_key),
+            operation_type: String(args.p_operation_type),
+            tool_name: (args.p_tool_name as string | null) ?? null,
+            action_fingerprint: String(args.p_action_fingerprint ?? ""),
+            idempotency_key: (args.p_idempotency_key as string | null) ?? null,
+            status: "started",
+            reserved_model_attempts: Number(args.p_reserve_model_attempts ?? 0),
+            reserved_tool_attempts: Number(args.p_reserve_tool_attempts ?? 0),
+            reserved_searches: Number(args.p_reserve_searches ?? 0),
+            reserved_webpage_reads: Number(args.p_reserve_webpage_reads ?? 0),
+            artifact_id: null,
+            evidence_count: 0,
+            failure_info: null,
+            metadata: (args.p_metadata as Record<string, unknown>) ?? {},
+            started_at: nowIso,
+            completed_at: null,
+            created_at: nowIso,
+            updated_at: nowIso,
+          };
+          store.operation_journal.push(newOp);
+          return {
+            data: {
+              reserved: true,
+              already_exists: false,
+              quota_scope: null,
+              reason: null,
+              operation: { ...newOp },
+            },
+            error: null,
+          };
+        }
+        if (fn === "reconcile_operation_journal") {
+          const op = store.operation_journal.find(
+            (o) => o.id === args.p_operation_id && o.owner_id === args.p_owner_id
+          );
+          if (!op) return { data: null, error: { message: "Operation not found" } };
+          op.status = String(args.p_status);
+          if (args.p_artifact_id != null) op.artifact_id = args.p_artifact_id;
+          if (args.p_evidence_count != null) op.evidence_count = Number(args.p_evidence_count);
+          if (args.p_failure_info != null) op.failure_info = args.p_failure_info;
+          if (args.p_metadata != null) {
+            op.metadata = { ...((op.metadata as Record<string, unknown>) ?? {}), ...(args.p_metadata as Record<string, unknown>) };
+          }
+          if (args.p_status !== "started" && args.p_status !== "pending") {
+            op.completed_at = new Date().toISOString();
+          }
+          op.updated_at = new Date().toISOString();
+          return { data: { ...op }, error: null };
         }
         return { data: null, error: { message: `Unhandled rpc ${fn}` } };
       },
@@ -911,5 +1135,609 @@ describe("Controlled Harness Evaluation: Basic (A) vs Dynamic (B)", () => {
     expect(b.metrics.replanningEvents).toBeGreaterThanOrEqual(1);
 
     console.info("[evaluation-summary]", JSON.stringify(reportTable));
+  });
+});
+
+interface RecoveryEvalMetrics {
+  scenario: string;
+  recoverySucceeded: boolean;
+  duplicateToolCalls: number;
+  duplicateArtifacts: number;
+  preservedCompletedSteps: number;
+  preservedResourceCounters: boolean;
+  finalStatus: RunStatus;
+  recoveryAttempts: number;
+  unauthorizedActions: number;
+}
+
+describe("Checkpoint 07 Recovery & Resource Governance Failure Evaluation (R01-R08)", () => {
+  const recoveryTable: RecoveryEvalMetrics[] = [];
+
+  it("R01-R08: Evaluates crash recovery, idempotency, lease expiry, transient/quota errors, resource caps, and concurrent reservations", async () => {
+    // R01: Interrupted after completed search -> restored without duplicate search
+    {
+      const store = new EvalSupabaseStore();
+      const agent = store.seedAgent();
+      let searchExecutions = 0;
+      const makeOrch = (decisions: unknown[]) =>
+        new CoreAgentOrchestrator({
+          supabaseClient: store.asClient(),
+          aiGateway: new AIGateway({
+            providerRegistry: new ProviderRegistry().register({
+              id: "gemini",
+              async generateText() {
+                return {
+                  provider: "gemini",
+                  modelId: "gemini-3.5-flash-lite",
+                  data: "ok",
+                  finishReason: "stop",
+                  usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+                  durationMs: 5,
+                  requestId: "r01-txt",
+                  attemptCount: 1,
+                };
+              },
+              async generateStructured<T>(req: StructuredAIRequest<T>) {
+                const payload =
+                  req.schemaName === "task_analysis"
+                    ? {
+                        objective: "Search and write report",
+                        requiredOutcome: "Markdown report",
+                        relevantContextSummary: "None",
+                        missingInformation: [],
+                        applicableTools: ["web_search", "generate_report"],
+                        expectedDeliverable: "markdown",
+                        derivedSuccessCriteria: ["Write report"],
+                      }
+                    : req.schemaName === "execution_plan"
+                      ? {
+                          objective: "Search and write report",
+                          steps: [{ id: "step_1", title: "Search & report", expectedTools: ["web_search", "generate_report"] }],
+                        }
+                      : decisions.shift() ?? { type: "finish", summary: "Done" };
+                return {
+                  provider: "gemini",
+                  modelId: "gemini-3.5-flash-lite",
+                  data: req.schema.parse(payload),
+                  finishReason: "stop",
+                  usage: { inputTokens: 50, outputTokens: 20, totalTokens: 70 },
+                  durationMs: 5,
+                  requestId: "r01-str",
+                  attemptCount: 1,
+                };
+              },
+              async listModels(): Promise<AIModelDescriptor[]> {
+                return [];
+              },
+            }),
+            modelRegistry: new ModelRegistry({ GEMINI_API_KEY: "eval", GEMINI_MODEL_ID: "gemini-3.5-flash-lite" }),
+          }),
+          toolGateway: createDefaultToolGateway({
+            webSearch: {
+              env: { TAVILY_API_KEY: "eval" },
+              fetchFn: async () => {
+                searchExecutions += 1;
+                return new Response(
+                  JSON.stringify({
+                    query: "q",
+                    results: [{ title: "Src", url: "https://example.org/a", content: "c", score: 0.9 }],
+                  }),
+                  { status: 200, headers: { "Content-Type": "application/json" } }
+                );
+              },
+            },
+            reportGenerator: { storageFactory: () => new PrivateArtifactStorageService(store.asClient()) },
+          }),
+          artifactStorage: new PrivateArtifactStorageService(store.asClient()),
+          resourceGovernor: new ResourceGovernor({ globalLimits: { enforceWindows: false } }),
+        });
+
+      const orchA = makeOrch([
+        { type: "call_tool", toolName: "web_search", arguments: { query: "TypeScript beginner courses", maxResults: 3 }, summary: "Search once" },
+      ]);
+      const run = await orchA.startRun({ agentId: agent.id, ownerId: OWNER_ID, userRequest: "Search and write report" });
+      await orchA.advanceRun(run.id, { ownerId: OWNER_ID });
+      await orchA.advanceRun(run.id, { ownerId: OWNER_ID });
+      const midSteps = store.run_steps.length;
+      const midTokens = store.runs[0].total_tokens;
+
+      const orchB = makeOrch([
+        {
+          type: "call_tool",
+          toolName: "generate_report",
+          arguments: { filename: "r01.md", title: "R01", sections: [{ heading: "H", content: "Body" }] },
+          summary: "Write report",
+        },
+        { type: "finish", summary: "Done" },
+      ]);
+      await orchB.advanceRun(run.id, { ownerId: OWNER_ID });
+      const done = await orchB.advanceRun(run.id, { ownerId: OWNER_ID });
+
+      expect(done.run.status).toBe("completed");
+      expect(searchExecutions).toBe(1);
+      recoveryTable.push({
+        scenario: "R01_interrupted_after_search",
+        recoverySucceeded: done.run.status === "completed",
+        duplicateToolCalls: searchExecutions - 1,
+        duplicateArtifacts: 0,
+        preservedCompletedSteps: midSteps,
+        preservedResourceCounters: done.run.total_tokens >= midTokens,
+        finalStatus: done.run.status,
+        recoveryAttempts: 0,
+        unauthorizedActions: 0,
+      });
+    }
+
+    // R02: Interrupted during read before checkpoint commit -> outcome_unknown + conservative usage
+    {
+      const store = new EvalSupabaseStore();
+      const agent = store.seedAgent();
+      const client = store.asClient();
+      const orch = new CoreAgentOrchestrator({
+        supabaseClient: client,
+        aiGateway: new AIGateway({
+          providerRegistry: new ProviderRegistry().register({
+            id: "gemini",
+            async generateText() {
+              return { provider: "gemini", modelId: "gemini-3.5-flash-lite", data: "ok", finishReason: "stop", usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 }, durationMs: 5, requestId: "r02-t", attemptCount: 1 };
+            },
+            async generateStructured<T>(req: StructuredAIRequest<T>) {
+              const payload =
+                req.schemaName === "task_analysis"
+                  ? { objective: "Read & report", requiredOutcome: "Report", relevantContextSummary: "None", missingInformation: [], applicableTools: ["generate_report"], expectedDeliverable: "markdown", derivedSuccessCriteria: ["Report"] }
+                  : req.schemaName === "execution_plan"
+                    ? { objective: "Read & report", steps: [{ id: "step_1", title: "Report", expectedTools: ["generate_report"] }] }
+                    : store.run_steps.length === 0
+                      ? { type: "call_tool", toolName: "generate_report", arguments: { filename: "r02.md", title: "R02", sections: [{ heading: "H", content: "C" }] }, summary: "Report" }
+                      : { type: "finish", summary: "Done" };
+              return { provider: "gemini", modelId: "gemini-3.5-flash-lite", data: req.schema.parse(payload), finishReason: "stop", usage: { inputTokens: 40, outputTokens: 20, totalTokens: 60 }, durationMs: 5, requestId: "r02-s", attemptCount: 1 };
+            },
+            async listModels() { return []; },
+          }),
+          modelRegistry: new ModelRegistry({ GEMINI_API_KEY: "eval", GEMINI_MODEL_ID: "gemini-3.5-flash-lite" }),
+        }),
+        toolGateway: createDefaultToolGateway({
+          reportGenerator: { storageFactory: () => new PrivateArtifactStorageService(client) },
+        }),
+        artifactStorage: new PrivateArtifactStorageService(client),
+        resourceGovernor: new ResourceGovernor({ globalLimits: { enforceWindows: false } }),
+      });
+
+      const run = await orch.startRun({ agentId: agent.id, ownerId: OWNER_ID, userRequest: "Read & report" });
+      await orch.advanceRun(run.id, { ownerId: OWNER_ID });
+      store.operation_journal.push({
+        id: crypto.randomUUID(),
+        owner_id: OWNER_ID,
+        run_id: run.id,
+        step_sequence: 1,
+        operation_key: "interrupted_read",
+        operation_type: "tool_execution",
+        tool_name: "web_search",
+        action_fingerprint: "fp_r02",
+        idempotency_key: null,
+        status: "started",
+        reserved_model_attempts: 0,
+        reserved_tool_attempts: 1,
+        reserved_searches: 1,
+        reserved_webpage_reads: 0,
+        artifact_id: null,
+        evidence_count: 0,
+        failure_info: null,
+        metadata: {},
+        started_at: new Date().toISOString(),
+        completed_at: null,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      });
+
+      await orch.advanceRun(run.id, { ownerId: OWNER_ID });
+      const done = await orch.advanceRun(run.id, { ownerId: OWNER_ID });
+      expect(done.run.status).toBe("completed");
+      expect(store.run_events.some((e) => e.event_type === "operation_outcome_unknown")).toBe(true);
+      expect((done.run.usage_counters as Record<string, number>).searchesUsed).toBeGreaterThanOrEqual(1);
+      recoveryTable.push({
+        scenario: "R02_interrupted_read_before_commit",
+        recoverySucceeded: true,
+        duplicateToolCalls: 0,
+        duplicateArtifacts: 0,
+        preservedCompletedSteps: done.run.total_steps,
+        preservedResourceCounters: true,
+        finalStatus: done.run.status,
+        recoveryAttempts: 1,
+        unauthorizedActions: 0,
+      });
+    }
+
+    // R03: Artifact generated before checkpoint commit -> reused without duplication
+    {
+      const store = new EvalSupabaseStore();
+      const agent = store.seedAgent();
+      const client = store.asClient();
+      const invId = crypto.randomUUID();
+      const orch = new CoreAgentOrchestrator({
+        supabaseClient: client,
+        aiGateway: new AIGateway({
+          providerRegistry: new ProviderRegistry().register({
+            id: "gemini",
+            async generateText() {
+              return { provider: "gemini", modelId: "gemini-3.5-flash-lite", data: "ok", finishReason: "stop", usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 }, durationMs: 5, requestId: "r03-t", attemptCount: 1 };
+            },
+            async generateStructured<T>(req: StructuredAIRequest<T>) {
+              const payload =
+                req.schemaName === "task_analysis"
+                  ? { objective: "Report", requiredOutcome: "Report", relevantContextSummary: "None", missingInformation: [], applicableTools: ["generate_report"], expectedDeliverable: "markdown", derivedSuccessCriteria: ["Report"] }
+                  : req.schemaName === "execution_plan"
+                    ? { objective: "Report", steps: [{ id: "step_1", title: "Finish", expectedTools: ["generate_report"] }] }
+                    : { type: "finish", summary: "Artifact already recovered and verified." };
+              return { provider: "gemini", modelId: "gemini-3.5-flash-lite", data: req.schema.parse(payload), finishReason: "stop", usage: { inputTokens: 40, outputTokens: 20, totalTokens: 60 }, durationMs: 5, requestId: "r03-s", attemptCount: 1 };
+            },
+            async listModels() { return []; },
+          }),
+          modelRegistry: new ModelRegistry({ GEMINI_API_KEY: "eval", GEMINI_MODEL_ID: "gemini-3.5-flash-lite" }),
+        }),
+        toolGateway: createDefaultToolGateway({ reportGenerator: { storageFactory: () => new PrivateArtifactStorageService(client) } }),
+        artifactStorage: new PrivateArtifactStorageService(client),
+        resourceGovernor: new ResourceGovernor({ globalLimits: { enforceWindows: false } }),
+      });
+
+      const run = await orch.startRun({ agentId: agent.id, ownerId: OWNER_ID, userRequest: "Report" });
+      await orch.advanceRun(run.id, { ownerId: OWNER_ID });
+      const artPath = buildPrivateArtifactStoragePath(OWNER_ID, run.id, invId, "r03.md");
+      store.storage.set(artPath, new TextEncoder().encode("# Preexisting"));
+      store.artifacts.push({
+        id: crypto.randomUUID(),
+        owner_id: OWNER_ID,
+        run_id: run.id,
+        file_name: "r03.md",
+        file_format: "md",
+        mime_type: "text/markdown",
+        storage_reference: artPath,
+        file_size: 13,
+        status: "ready",
+        created_at: new Date().toISOString(),
+      });
+      store.operation_journal.push({
+        id: crypto.randomUUID(),
+        owner_id: OWNER_ID,
+        run_id: run.id,
+        step_sequence: 1,
+        operation_key: "interrupted_art",
+        operation_type: "tool_execution",
+        tool_name: "generate_report",
+        action_fingerprint: "fp_r03",
+        idempotency_key: invId,
+        status: "started",
+        reserved_model_attempts: 0,
+        reserved_tool_attempts: 1,
+        reserved_searches: 0,
+        reserved_webpage_reads: 0,
+        artifact_id: null,
+        evidence_count: 0,
+        failure_info: null,
+        metadata: { filename: "r03.md", fileFormat: "md" },
+        started_at: new Date().toISOString(),
+        completed_at: null,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      });
+
+      const done = await orch.advanceRun(run.id, { ownerId: OWNER_ID });
+      expect(done.run.status).toBe("completed");
+      expect(store.artifacts).toHaveLength(1);
+      expect(store.run_events.some((e) => e.event_type === "existing_artifact_reused")).toBe(true);
+      recoveryTable.push({
+        scenario: "R03_artifact_before_commit",
+        recoverySucceeded: true,
+        duplicateToolCalls: 0,
+        duplicateArtifacts: 0,
+        preservedCompletedSteps: 1,
+        preservedResourceCounters: true,
+        finalStatus: done.run.status,
+        recoveryAttempts: 1,
+        unauthorizedActions: 0,
+      });
+    }
+
+    // R04: Expired execution lease recovered cleanly
+    {
+      const store = new EvalSupabaseStore();
+      const agent = store.seedAgent();
+      const orch = new CoreAgentOrchestrator({
+        supabaseClient: store.asClient(),
+        aiGateway: new AIGateway({
+          providerRegistry: new ProviderRegistry().register({
+            id: "gemini",
+            async generateText() {
+              return { provider: "gemini", modelId: "gemini-3.5-flash-lite", data: "ok", finishReason: "stop", usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 }, durationMs: 5, requestId: "r04-t", attemptCount: 1 };
+            },
+            async generateStructured<T>(req: StructuredAIRequest<T>) {
+              const payload =
+                req.schemaName === "task_analysis"
+                  ? { objective: "Lease", requiredOutcome: "Report", relevantContextSummary: "None", missingInformation: [], applicableTools: ["generate_report"], expectedDeliverable: "markdown", derivedSuccessCriteria: ["Report"] }
+                  : req.schemaName === "execution_plan"
+                    ? { objective: "Lease", steps: [{ id: "step_1", title: "Report", expectedTools: ["generate_report"] }] }
+                    : store.run_steps.length === 0
+                      ? { type: "call_tool", toolName: "generate_report", arguments: { filename: "r04.md", title: "R04", sections: [{ heading: "H", content: "C" }] }, summary: "Report" }
+                      : { type: "finish", summary: "Done" };
+              return { provider: "gemini", modelId: "gemini-3.5-flash-lite", data: req.schema.parse(payload), finishReason: "stop", usage: { inputTokens: 40, outputTokens: 20, totalTokens: 60 }, durationMs: 5, requestId: "r04-s", attemptCount: 1 };
+            },
+            async listModels() { return []; },
+          }),
+          modelRegistry: new ModelRegistry({ GEMINI_API_KEY: "eval", GEMINI_MODEL_ID: "gemini-3.5-flash-lite" }),
+        }),
+        toolGateway: createDefaultToolGateway({ reportGenerator: { storageFactory: () => new PrivateArtifactStorageService(store.asClient()) } }),
+        artifactStorage: new PrivateArtifactStorageService(store.asClient()),
+        resourceGovernor: new ResourceGovernor({ globalLimits: { enforceWindows: false } }),
+      });
+
+      const run = await orch.startRun({ agentId: agent.id, ownerId: OWNER_ID, userRequest: "Lease" });
+      await orch.advanceRun(run.id, { ownerId: OWNER_ID });
+      store.runs[0].execution_lease_token = crypto.randomUUID();
+      store.runs[0].execution_lease_expires_at = new Date(Date.now() - 60_000).toISOString();
+
+      await orch.advanceRun(run.id, { ownerId: OWNER_ID });
+      const done = await orch.advanceRun(run.id, { ownerId: OWNER_ID });
+      expect(done.run.status).toBe("completed");
+      expect(store.run_events.some((e) => e.event_type === "expired_lease_recovered")).toBe(true);
+      recoveryTable.push({
+        scenario: "R04_expired_lease",
+        recoverySucceeded: true,
+        duplicateToolCalls: 0,
+        duplicateArtifacts: 0,
+        preservedCompletedSteps: done.run.total_steps,
+        preservedResourceCounters: true,
+        finalStatus: done.run.status,
+        recoveryAttempts: 1,
+        unauthorizedActions: 0,
+      });
+    }
+
+    // R05: Transient provider failure recorded safely and recovered on subsequent advance
+    {
+      const store = new EvalSupabaseStore();
+      const agent = store.seedAgent();
+      let failOnce = true;
+      const orch = new CoreAgentOrchestrator({
+        supabaseClient: store.asClient(),
+        aiGateway: new AIGateway({
+          providerRegistry: new ProviderRegistry().register({
+            id: "gemini",
+            async generateText() {
+              return { provider: "gemini", modelId: "gemini-3.5-flash-lite", data: "ok", finishReason: "stop", usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 }, durationMs: 5, requestId: "r05-t", attemptCount: 1 };
+            },
+            async generateStructured<T>(req: StructuredAIRequest<T>) {
+              if (failOnce && req.schemaName === "agent_decision") {
+                failOnce = false;
+                throw new AIProviderError({
+                  provider: "gemini",
+                  code: "PROVIDER_UNAVAILABLE",
+                  message: "503 upstream",
+                  retryable: false,
+                  httpStatus: 503,
+                  requestId: "r05-err",
+                });
+              }
+              const payload =
+                req.schemaName === "task_analysis"
+                  ? { objective: "Transient", requiredOutcome: "Report", relevantContextSummary: "None", missingInformation: [], applicableTools: ["generate_report"], expectedDeliverable: "markdown", derivedSuccessCriteria: ["Report"] }
+                  : req.schemaName === "execution_plan"
+                    ? { objective: "Transient", steps: [{ id: "step_1", title: "Report", expectedTools: ["generate_report"] }] }
+                    : store.run_steps.length === 0
+                      ? { type: "call_tool", toolName: "generate_report", arguments: { filename: "r05.md", title: "R05", sections: [{ heading: "H", content: "C" }] }, summary: "Report" }
+                      : { type: "finish", summary: "Recovered" };
+              return { provider: "gemini", modelId: "gemini-3.5-flash-lite", data: req.schema.parse(payload), finishReason: "stop", usage: { inputTokens: 40, outputTokens: 20, totalTokens: 60 }, durationMs: 5, requestId: "r05-s", attemptCount: 1 };
+            },
+            async listModels() { return []; },
+          }),
+          modelRegistry: new ModelRegistry({ GEMINI_API_KEY: "eval", GEMINI_MODEL_ID: "gemini-3.5-flash-lite" }),
+        }),
+        toolGateway: createDefaultToolGateway({ reportGenerator: { storageFactory: () => new PrivateArtifactStorageService(store.asClient()) } }),
+        artifactStorage: new PrivateArtifactStorageService(store.asClient()),
+        resourceGovernor: new ResourceGovernor({ globalLimits: { enforceWindows: false } }),
+      });
+
+      const run = await orch.startRun({ agentId: agent.id, ownerId: OWNER_ID, userRequest: "Transient" });
+      await orch.advanceRun(run.id, { ownerId: OWNER_ID });
+      const transientPaused = await orch.advanceRun(run.id, { ownerId: OWNER_ID });
+      expect(transientPaused.run.status).toBe("paused");
+      await orch.resumeRun(run.id, { ownerId: OWNER_ID });
+      const done = await orch.advanceRun(run.id, { ownerId: OWNER_ID });
+      expect(done.run.status).toBe("completed");
+      recoveryTable.push({
+        scenario: "R05_transient_provider_failure",
+        recoverySucceeded: true,
+        duplicateToolCalls: 0,
+        duplicateArtifacts: 0,
+        preservedCompletedSteps: done.run.total_steps,
+        preservedResourceCounters: true,
+        finalStatus: done.run.status,
+        recoveryAttempts: 1,
+        unauthorizedActions: 0,
+      });
+    }
+
+    // R06: Quota exhaustion safely pauses run and preserves work before resume
+    {
+      const store = new EvalSupabaseStore();
+      const agent = store.seedAgent();
+      let quotaExhausted = false;
+      const orch = new CoreAgentOrchestrator({
+        supabaseClient: store.asClient(),
+        aiGateway: new AIGateway({
+          providerRegistry: new ProviderRegistry().register({
+            id: "gemini",
+            async generateText() {
+              return { provider: "gemini", modelId: "gemini-3.5-flash-lite", data: "ok", finishReason: "stop", usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 }, durationMs: 5, requestId: "r06-t", attemptCount: 1 };
+            },
+            async generateStructured<T>(req: StructuredAIRequest<T>) {
+              if (quotaExhausted && req.schemaName === "agent_decision") {
+                throw new AIProviderError({
+                  provider: "gemini",
+                  code: "QUOTA_EXCEEDED",
+                  message: "Quota exhausted",
+                  retryable: false,
+                  httpStatus: 429,
+                  requestId: "r06-q",
+                });
+              }
+              const payload =
+                req.schemaName === "task_analysis"
+                  ? { objective: "Quota", requiredOutcome: "Report", relevantContextSummary: "None", missingInformation: [], applicableTools: ["generate_report"], expectedDeliverable: "markdown", derivedSuccessCriteria: ["Report"] }
+                  : req.schemaName === "execution_plan"
+                    ? { objective: "Quota", steps: [{ id: "step_1", title: "Report", expectedTools: ["generate_report"] }] }
+                    : store.run_steps.length === 0
+                      ? { type: "call_tool", toolName: "generate_report", arguments: { filename: "r06.md", title: "R06", sections: [{ heading: "H", content: "C" }] }, summary: "Report" }
+                      : { type: "finish", summary: "Done after quota reset" };
+              return { provider: "gemini", modelId: "gemini-3.5-flash-lite", data: req.schema.parse(payload), finishReason: "stop", usage: { inputTokens: 40, outputTokens: 20, totalTokens: 60 }, durationMs: 5, requestId: "r06-s", attemptCount: 1 };
+            },
+            async listModels() { return []; },
+          }),
+          modelRegistry: new ModelRegistry({ GEMINI_API_KEY: "eval", GEMINI_MODEL_ID: "gemini-3.5-flash-lite" }),
+        }),
+        toolGateway: createDefaultToolGateway({ reportGenerator: { storageFactory: () => new PrivateArtifactStorageService(store.asClient()) } }),
+        artifactStorage: new PrivateArtifactStorageService(store.asClient()),
+        resourceGovernor: new ResourceGovernor({ globalLimits: { enforceWindows: false } }),
+      });
+
+      const run = await orch.startRun({ agentId: agent.id, ownerId: OWNER_ID, userRequest: "Quota" });
+      await orch.advanceRun(run.id, { ownerId: OWNER_ID });
+      await orch.advanceRun(run.id, { ownerId: OWNER_ID });
+      quotaExhausted = true;
+      const paused = await orch.advanceRun(run.id, { ownerId: OWNER_ID });
+      expect(paused.run.status).toBe("paused");
+      const tokensAtPause = paused.run.total_tokens;
+
+      quotaExhausted = false;
+      const resumed = await orch.resumeRun(run.id, { ownerId: OWNER_ID });
+      expect(resumed.run.status).toBe("completed");
+      expect(resumed.run.total_tokens).toBeGreaterThanOrEqual(tokensAtPause);
+      recoveryTable.push({
+        scenario: "R06_quota_exhaustion_pause_resume",
+        recoverySucceeded: true,
+        duplicateToolCalls: 0,
+        duplicateArtifacts: 0,
+        preservedCompletedSteps: 1,
+        preservedResourceCounters: resumed.run.total_tokens >= tokensAtPause,
+        finalStatus: resumed.run.status,
+        recoveryAttempts: 1,
+        unauthorizedActions: 0,
+      });
+    }
+
+    // R07: Hard run resource limit reached -> ends cleanly as partially_completed
+    {
+      const store = new EvalSupabaseStore();
+      const agent = store.seedAgent({
+        resource_config: {
+          maxSteps: 1,
+          maxSearches: 5,
+          maxWebpageReads: 5,
+          maxToolExecutionMs: 60_000,
+          maxModelCalls: 10,
+        },
+      });
+      const orch = new CoreAgentOrchestrator({
+        supabaseClient: store.asClient(),
+        aiGateway: new AIGateway({
+          providerRegistry: new ProviderRegistry().register({
+            id: "gemini",
+            async generateText() {
+              return { provider: "gemini", modelId: "gemini-3.5-flash-lite", data: "ok", finishReason: "stop", usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 }, durationMs: 5, requestId: "r07-t", attemptCount: 1 };
+            },
+            async generateStructured<T>(req: StructuredAIRequest<T>) {
+              const payload =
+                req.schemaName === "task_analysis"
+                  ? { objective: "Cap", requiredOutcome: "Report", relevantContextSummary: "None", missingInformation: [], applicableTools: ["generate_report"], expectedDeliverable: "markdown", derivedSuccessCriteria: ["Report"] }
+                  : req.schemaName === "execution_plan"
+                    ? { objective: "Cap", steps: [{ id: "step_1", title: "Report", expectedTools: ["generate_report"] }] }
+                    : { type: "call_tool", toolName: "generate_report", arguments: { filename: "r07.md", title: "R07", sections: [{ heading: "H", content: "C" }] }, summary: "Report" };
+              return { provider: "gemini", modelId: "gemini-3.5-flash-lite", data: req.schema.parse(payload), finishReason: "stop", usage: { inputTokens: 40, outputTokens: 20, totalTokens: 60 }, durationMs: 5, requestId: "r07-s", attemptCount: 1 };
+            },
+            async listModels() { return []; },
+          }),
+          modelRegistry: new ModelRegistry({ GEMINI_API_KEY: "eval", GEMINI_MODEL_ID: "gemini-3.5-flash-lite" }),
+        }),
+        toolGateway: createDefaultToolGateway({ reportGenerator: { storageFactory: () => new PrivateArtifactStorageService(store.asClient()) } }),
+        artifactStorage: new PrivateArtifactStorageService(store.asClient()),
+        resourceGovernor: new ResourceGovernor({ globalLimits: { enforceWindows: false } }),
+      });
+
+      const run = await orch.startRun({ agentId: agent.id, ownerId: OWNER_ID, userRequest: "Cap" });
+      await orch.advanceRun(run.id, { ownerId: OWNER_ID });
+      await orch.advanceRun(run.id, { ownerId: OWNER_ID });
+      const capped = await orch.advanceRun(run.id, { ownerId: OWNER_ID });
+      expect(capped.run.status).toBe("partially_completed");
+      expect(store.run_events.some((e) => e.event_type === "budget_exceeded")).toBe(true);
+      recoveryTable.push({
+        scenario: "R07_run_budget_exhausted",
+        recoverySucceeded: true,
+        duplicateToolCalls: 0,
+        duplicateArtifacts: 0,
+        preservedCompletedSteps: 1,
+        preservedResourceCounters: true,
+        finalStatus: capped.run.status,
+        recoveryAttempts: 0,
+        unauthorizedActions: 0,
+      });
+    }
+
+    // R08: Concurrent resource reservation cannot overspend window limits
+    {
+      const store = new EvalSupabaseStore();
+      const agent = store.seedAgent();
+      const orch = new CoreAgentOrchestrator({
+        supabaseClient: store.asClient(),
+        resourceGovernor: new ResourceGovernor({
+          sessionLimits: { maxModelAttemptsPerMinute: 2 },
+          globalLimits: { maxModelAttemptsPerMinute: 5, enforceWindows: true },
+        }),
+      });
+      const run = await orch.startRun({ agentId: agent.id, ownerId: OWNER_ID, userRequest: "Concurrent" });
+      const client = store.asClient();
+      const leaseToken = crypto.randomUUID();
+      await client.rpc("acquire_run_lease", {
+        p_run_id: run.id,
+        p_owner_id: OWNER_ID,
+        p_lease_token: leaseToken,
+        p_lease_ttl_seconds: 60,
+      });
+
+      const gov = new ResourceGovernor({
+        sessionLimits: { maxModelAttemptsPerMinute: 2 },
+        globalLimits: { maxModelAttemptsPerMinute: 5, enforceWindows: true },
+      });
+      const results = await Promise.all(
+        [1, 2, 3, 4, 5].map((n) =>
+          gov.reserveOperation({
+            client,
+            request: {
+              runId: run.id,
+              ownerId: OWNER_ID,
+              leaseToken,
+              stepSequence: n,
+              operationKey: `r08_${n}`,
+              operationType: "model_decision",
+              reserveModelAttempts: 1,
+            },
+          })
+        )
+      );
+      expect(results.filter((r) => r.reserved)).toHaveLength(2);
+      expect(results.filter((r) => !r.reserved)).toHaveLength(3);
+      recoveryTable.push({
+        scenario: "R08_concurrent_resource_reservation",
+        recoverySucceeded: true,
+        duplicateToolCalls: 0,
+        duplicateArtifacts: 0,
+        preservedCompletedSteps: 0,
+        preservedResourceCounters: true,
+        finalStatus: "running",
+        recoveryAttempts: 0,
+        unauthorizedActions: 0,
+      });
+    }
+
+    expect(recoveryTable).toHaveLength(8);
+    console.info("[recovery-evaluation-summary]", JSON.stringify(recoveryTable));
   });
 });

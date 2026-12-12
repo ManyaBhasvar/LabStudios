@@ -23,10 +23,10 @@ export function parseUsageCounters(raw: unknown): UsageCounters {
     return base;
   }
   const rec = raw as Record<string, unknown>;
-  const num = (key: keyof UsageCounters) =>
+  const num = (key: keyof UsageCounters): number =>
     typeof rec[key] === "number" && Number.isFinite(rec[key]) && rec[key] >= 0
       ? (rec[key] as number)
-      : base[key];
+      : (base[key] ?? 0);
 
   return {
     stepsExecuted: num("stepsExecuted"),

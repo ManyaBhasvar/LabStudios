@@ -174,6 +174,113 @@ export class PrivateArtifactStorageService implements ArtifactStorageAdapter {
     return (data ?? []) as ArtifactRecord[];
   }
 
+  async findArtifactByInvocation(params: {
+    ownerId: string;
+    runId: string;
+    invocationId: string;
+    filename: string;
+  }): Promise<ArtifactRecord | null> {
+    const validOwnerId = assertValidOwnerId(params.ownerId);
+    const storagePath = buildPrivateArtifactStoragePath(
+      validOwnerId,
+      params.runId,
+      params.invocationId,
+      params.filename
+    );
+
+    const { data, error } = await this.client
+      .from("artifacts")
+      .select("*")
+      .eq("owner_id", validOwnerId)
+      .eq("run_id", params.runId)
+      .eq("storage_reference", storagePath)
+      .maybeSingle();
+
+    if (error) {
+      throw sanitizeDatabaseError(error);
+    }
+
+    return data ? assertRecordOwnership(data as ArtifactRecord, validOwnerId) : null;
+  }
+
+  async reconcileInterruptedArtifact(params: {
+    ownerId: string;
+    runId: string;
+    invocationId: string;
+    filename: string;
+    fileFormat: string;
+    mimeType: string;
+  }): Promise<{
+    outcome: "existing_metadata" | "recovered_storage_upload" | "not_found" | "corrupt";
+    artifact: ArtifactRecord | null;
+  }> {
+    const validOwnerId = assertValidOwnerId(params.ownerId);
+    const run = await getRunForOwner(this.client, validOwnerId, params.runId);
+    if (!run) {
+      return { outcome: "not_found", artifact: null };
+    }
+
+    const storagePath = buildPrivateArtifactStoragePath(
+      validOwnerId,
+      params.runId,
+      params.invocationId,
+      params.filename
+    );
+
+    // Scenario C: Check if DB metadata already exists
+    const existing = await this.findArtifactByInvocation(params);
+    if (existing) {
+      if (existing.status !== "ready" || existing.file_size <= 0) {
+        return { outcome: "corrupt", artifact: null };
+      }
+      const { data: blob, error: dlErr } = await this.client.storage
+        .from(PRIVATE_ARTIFACTS_BUCKET)
+        .download(existing.storage_reference);
+      if (dlErr || !blob) {
+        return { outcome: "corrupt", artifact: null };
+      }
+      return { outcome: "existing_metadata", artifact: existing };
+    }
+
+    // Scenario D: Metadata insert did not commit; check if storage object exists at deterministic path
+    const { data: blob, error: storageErr } = await this.client.storage
+      .from(PRIVATE_ARTIFACTS_BUCKET)
+      .download(storagePath);
+
+    if (storageErr || !blob) {
+      return { outcome: "not_found", artifact: null };
+    }
+
+    const buf = await blob.arrayBuffer();
+    if (buf.byteLength <= 0) {
+      return { outcome: "corrupt", artifact: null };
+    }
+
+    const { data: inserted, error: insertError } = await this.client
+      .from("artifacts")
+      .insert({
+        owner_id: validOwnerId,
+        run_id: params.runId,
+        file_name: params.filename,
+        file_format: params.fileFormat,
+        mime_type: params.mimeType,
+        storage_reference: storagePath,
+        file_size: buf.byteLength,
+        status: "ready",
+      })
+      .select("*")
+      .single();
+
+    if (insertError) {
+      throw sanitizeDatabaseError(insertError);
+    }
+
+    return {
+      outcome: "recovered_storage_upload",
+      artifact: assertRecordOwnership(inserted as ArtifactRecord, validOwnerId),
+    };
+  }
+
   async downloadArtifact(
     ownerId: string,
     artifactId: string

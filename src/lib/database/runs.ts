@@ -195,6 +195,7 @@ export async function appendCheckpointForOwner(
 export interface LeaseAcquisitionResult {
   acquired: boolean;
   conflictReason: "RUN_NOT_FOUND" | "RUN_NOT_ADVANCEABLE" | "LEASE_ACTIVE" | null;
+  recoveredExpiredLease: boolean;
   run: RunRecord | null;
 }
 
@@ -225,6 +226,7 @@ export async function acquireRunLeaseForOwner(
       | "RUN_NOT_ADVANCEABLE"
       | "LEASE_ACTIVE"
       | null;
+    recovered_expired_lease?: boolean;
     run: RunRecord | null;
   };
 
@@ -235,6 +237,7 @@ export async function acquireRunLeaseForOwner(
   return {
     acquired: payload.acquired,
     conflictReason: payload.conflict_reason,
+    recoveredExpiredLease: Boolean(payload.recovered_expired_lease),
     run: payload.run,
   };
 }

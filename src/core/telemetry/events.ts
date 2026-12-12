@@ -37,6 +37,25 @@ export const RUN_EVENT_TYPES = [
   "plan_revised",
   "adaptation_applied",
   "adaptation_failed",
+  // Checkpoint 07 Recovery & Resource Governance Events
+  "recovery_started",
+  "checkpoint_validated",
+  "checkpoint_restored",
+  "interrupted_operation_detected",
+  "operation_reconciled",
+  "operation_outcome_unknown",
+  "expired_lease_recovered",
+  "existing_artifact_reused",
+  "recovery_strategy_selected",
+  "recovery_completed",
+  "recovery_failed",
+  "run_resumed",
+  "resource_reserved",
+  "resource_usage_recorded",
+  "resource_usage_uncertain",
+  "resource_warning",
+  "session_quota_exceeded",
+  "global_capacity_exceeded",
 ] as const;
 
 export type RunEventType = (typeof RUN_EVENT_TYPES)[number];

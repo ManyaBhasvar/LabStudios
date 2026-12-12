@@ -36,6 +36,8 @@ class InMemorySupabaseStore {
   checkpoints: CheckpointRecord[] = [];
   evidence: EvidenceRecord[] = [];
   artifacts: ArtifactRecord[] = [];
+  operation_journal: Array<Record<string, unknown>> = [];
+  resource_usage_windows: Array<Record<string, unknown>> = [];
   storage = new Map<string, Uint8Array>();
 
   seedAgent(overrides: Partial<AgentRecord> = {}): AgentRecord {
@@ -92,11 +94,19 @@ class InMemorySupabaseStore {
 function buildFakeSupabaseClient(store: InMemorySupabaseStore): SupabaseClient {
 
     const makeQueryBuilder = (table: string) => {
-      const filters: Array<{ col: string; val: unknown }> = [];
+      const filters: Array<{ op: "eq" | "in" | "gte"; col: string; val: unknown }> = [];
       let orderBy: { col: string; ascending: boolean } | null = null;
       let limitCount: number | null = null;
       let mode: "select" | "insert" | "update" = "select";
       let payload: Record<string, unknown> | null = null;
+
+      const matchesFilter = (row: Record<string, unknown>): boolean =>
+        filters.every((f) => {
+          if (f.op === "eq") return row[f.col] === f.val;
+          if (f.op === "in") return Array.isArray(f.val) && f.val.includes(row[f.col]);
+          if (f.op === "gte") return String(row[f.col] ?? "") >= String(f.val ?? "");
+          return true;
+        });
 
       const execute = async (): Promise<{ data: unknown; error: unknown }> => {
         const rows = (store as unknown as Record<string, unknown[]>)[table] ?? [];
@@ -145,7 +155,7 @@ function buildFakeSupabaseClient(store: InMemorySupabaseStore): SupabaseClient {
           const matched: Record<string, unknown>[] = [];
           for (const rawRow of rows) {
             const row = rawRow as Record<string, unknown>;
-            if (filters.every((f) => row[f.col] === f.val)) {
+            if (matchesFilter(row)) {
               Object.assign(row, payload, { updated_at: new Date().toISOString() });
               matched.push(row);
             }
@@ -154,7 +164,7 @@ function buildFakeSupabaseClient(store: InMemorySupabaseStore): SupabaseClient {
         }
 
         let matched = (rows as Record<string, unknown>[]).filter((row) =>
-          filters.every((f) => row[f.col] === f.val)
+          matchesFilter(row)
         );
         if (orderBy) {
           const { col, ascending } = orderBy;
@@ -187,7 +197,15 @@ function buildFakeSupabaseClient(store: InMemorySupabaseStore): SupabaseClient {
           return builder;
         },
         eq(col: string, val: unknown) {
-          filters.push({ col, val });
+          filters.push({ op: "eq", col, val });
+          return builder;
+        },
+        in(col: string, val: unknown[]) {
+          filters.push({ op: "in", col, val });
+          return builder;
+        },
+        gte(col: string, val: unknown) {
+          filters.push({ op: "gte", col, val });
           return builder;
         },
         order(col: string, opts?: { ascending?: boolean }) {
@@ -295,13 +313,22 @@ function buildFakeSupabaseClient(store: InMemorySupabaseStore): SupabaseClient {
               error: null,
             };
           }
+          const recoveredExpiredLease =
+            run.execution_lease_token !== null &&
+            run.execution_lease_expires_at !== null &&
+            new Date(run.execution_lease_expires_at).getTime() <= Date.now();
           const ttlMs = Number(args.p_lease_ttl_seconds ?? 60) * 1000;
           run.execution_lease_token = String(args.p_lease_token);
           run.execution_lease_expires_at = new Date(Date.now() + ttlMs).toISOString();
           run.started_at = run.started_at ?? new Date().toISOString();
           run.updated_at = new Date().toISOString();
           return {
-            data: { acquired: true, conflict_reason: null, run: { ...run } },
+            data: {
+              acquired: true,
+              conflict_reason: null,
+              recovered_expired_lease: recoveredExpiredLease,
+              run: { ...run },
+            },
             error: null,
           };
         }
@@ -494,6 +521,188 @@ function buildFakeSupabaseClient(store: InMemorySupabaseStore): SupabaseClient {
             created_at: new Date().toISOString(),
           });
           return { data: { ...run }, error: null };
+        }
+
+        if (fnName === "reserve_operation_resources") {
+          const run = store.runs.find(
+            (r) => r.id === args.p_run_id && r.owner_id === args.p_owner_id
+          );
+          if (
+            !run ||
+            run.execution_lease_token !== args.p_lease_token ||
+            !run.execution_lease_expires_at ||
+            new Date(run.execution_lease_expires_at).getTime() <= Date.now()
+          ) {
+            return {
+              data: null,
+              error: { code: "40001", message: "STALE_OR_INVALID_LEASE" },
+            };
+          }
+
+          const existingOp = store.operation_journal.find(
+            (o) =>
+              o.run_id === args.p_run_id &&
+              o.operation_key === args.p_operation_key
+          );
+          if (existingOp) {
+            return {
+              data: {
+                reserved: true,
+                already_exists: true,
+                quota_scope: null,
+                reason: null,
+                operation: { ...existingOp },
+              },
+              error: null,
+            };
+          }
+
+          const nowIso = new Date().toISOString();
+          const windowStart = `${nowIso.slice(0, 16)}:00.000Z`;
+          const upsertWindow = (scopeType: string, scopeKey: string) => {
+            let win = store.resource_usage_windows.find(
+              (w) =>
+                w.scope_type === scopeType &&
+                w.scope_key === scopeKey &&
+                w.window_start === windowStart
+            );
+            if (!win) {
+              win = {
+                scope_type: scopeType,
+                scope_key: scopeKey,
+                window_start: windowStart,
+                model_attempts: 0,
+                search_requests: 0,
+                webpage_reads: 0,
+                total_external_calls: 0,
+                total_tokens: 0,
+              };
+              store.resource_usage_windows.push(win);
+            }
+            return win;
+          };
+
+          const sessWin = upsertWindow("owner_session", String(args.p_owner_id));
+          const globWin = upsertWindow("global", "platform_global");
+
+          const mDelta = Number(args.p_reserve_model_attempts ?? 0);
+          const sDelta = Number(args.p_reserve_searches ?? 0);
+          const wDelta = Number(args.p_reserve_webpage_reads ?? 0);
+
+          if (args.p_enforce_windows) {
+            if (
+              Number(sessWin.model_attempts) + mDelta > Number(args.p_session_model_limit) ||
+              Number(sessWin.search_requests) + sDelta > Number(args.p_session_search_limit) ||
+              Number(sessWin.webpage_reads) + wDelta > Number(args.p_session_webpage_limit)
+            ) {
+              return {
+                data: {
+                  reserved: false,
+                  already_exists: false,
+                  quota_scope: "owner_session",
+                  reason: "SESSION_WINDOW_QUOTA_EXCEEDED",
+                  operation: null,
+                },
+                error: null,
+              };
+            }
+            if (
+              Number(globWin.model_attempts) + mDelta > Number(args.p_global_model_limit) ||
+              Number(globWin.search_requests) + sDelta > Number(args.p_global_search_limit) ||
+              Number(globWin.webpage_reads) + wDelta > Number(args.p_global_webpage_limit)
+            ) {
+              return {
+                data: {
+                  reserved: false,
+                  already_exists: false,
+                  quota_scope: "global",
+                  reason: "GLOBAL_WINDOW_CAPACITY_EXCEEDED",
+                  operation: null,
+                },
+                error: null,
+              };
+            }
+          }
+
+          for (const win of [sessWin, globWin]) {
+            win.model_attempts = Number(win.model_attempts) + mDelta;
+            win.search_requests = Number(win.search_requests) + sDelta;
+            win.webpage_reads = Number(win.webpage_reads) + wDelta;
+            win.total_external_calls =
+              Number(win.total_external_calls) + mDelta + Number(args.p_reserve_tool_attempts ?? 0);
+          }
+
+          const newOp = {
+            id: crypto.randomUUID(),
+            owner_id: args.p_owner_id,
+            run_id: args.p_run_id,
+            step_sequence: Number(args.p_step_sequence ?? 1),
+            operation_key: String(args.p_operation_key),
+            operation_type: String(args.p_operation_type),
+            tool_name: (args.p_tool_name as string | null) ?? null,
+            action_fingerprint: String(args.p_action_fingerprint ?? ""),
+            idempotency_key: (args.p_idempotency_key as string | null) ?? null,
+            status: "started",
+            reserved_model_attempts: mDelta,
+            reserved_tool_attempts: Number(args.p_reserve_tool_attempts ?? 0),
+            reserved_searches: sDelta,
+            reserved_webpage_reads: wDelta,
+            artifact_id: null,
+            evidence_count: 0,
+            failure_info: null,
+            metadata: (args.p_metadata as Record<string, unknown>) ?? {},
+            started_at: nowIso,
+            completed_at: null,
+            created_at: nowIso,
+            updated_at: nowIso,
+          };
+          store.operation_journal.push(newOp);
+          return {
+            data: {
+              reserved: true,
+              already_exists: false,
+              quota_scope: null,
+              reason: null,
+              operation: { ...newOp },
+            },
+            error: null,
+          };
+        }
+
+        if (fnName === "reconcile_operation_journal") {
+          const op = store.operation_journal.find(
+            (o) => o.id === args.p_operation_id && o.owner_id === args.p_owner_id
+          );
+          if (!op) {
+            return { data: null, error: { message: "Operation not found" } };
+          }
+          op.status = String(args.p_status);
+          if (args.p_artifact_id != null) op.artifact_id = args.p_artifact_id;
+          if (args.p_evidence_count != null) op.evidence_count = Number(args.p_evidence_count);
+          if (args.p_failure_info != null) op.failure_info = args.p_failure_info;
+          if (args.p_metadata != null) {
+            op.metadata = {
+              ...((op.metadata as Record<string, unknown>) ?? {}),
+              ...(args.p_metadata as Record<string, unknown>),
+            };
+          }
+          const nowIso = new Date().toISOString();
+          if (args.p_status !== "started" && args.p_status !== "pending") {
+            op.completed_at = nowIso;
+          }
+          op.updated_at = nowIso;
+          const tDelta = Math.max(0, Number(args.p_tokens_delta ?? 0));
+          if (tDelta > 0) {
+            for (const win of store.resource_usage_windows) {
+              if (
+                (win.scope_type === "owner_session" && win.scope_key === args.p_owner_id) ||
+                (win.scope_type === "global" && win.scope_key === "platform_global")
+              ) {
+                win.total_tokens = Number(win.total_tokens) + tDelta;
+              }
+            }
+          }
+          return { data: { ...op }, error: null };
         }
 
         throw new Error(`Unexpected RPC ${fnName}`);
