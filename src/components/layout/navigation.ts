@@ -69,6 +69,10 @@ export const ROUTE_TITLES: Record<string, { title: string; subtitle: string }> =
     title: "Edit Agent",
     subtitle: "Agent Studio configuration",
   },
+  "/workspace": {
+    title: "Agent Workspace",
+    subtitle: "Task execution & Dynamic Harness Inspector",
+  },
 };
 
 export function resolveRouteMeta(pathname: string): {

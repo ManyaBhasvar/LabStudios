@@ -4,6 +4,7 @@ import {
   AlertCircle,
   CheckCircle2,
   Loader2,
+  Play,
   RotateCcw,
   Save,
 } from "lucide-react";
@@ -39,6 +40,7 @@ export function AgentSummary({
   isSaving,
   onReset,
   onCancel,
+  onOpenWorkspace,
 }: {
   mode: "create" | "edit";
   name: string;
@@ -54,6 +56,7 @@ export function AgentSummary({
   isSaving: boolean;
   onReset: () => void;
   onCancel: () => void;
+  onOpenWorkspace?: () => void;
 }) {
   const compatibilityError = getOutputCompatibilityError(
     outputFormat,
@@ -206,7 +209,20 @@ export function AgentSummary({
             )}
           </Button>
 
-          <div className="flex w-full items-center gap-2">
+            {mode === "edit" && onOpenWorkspace ? (
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={isSaving}
+                onClick={onOpenWorkspace}
+                className="w-full"
+              >
+                <Play className="size-4" aria-hidden="true" />
+                <span>Open Workspace</span>
+              </Button>
+            ) : null}
+
+            <div className="flex w-full items-center gap-2">
             {isDirty ? (
               <Button
                 type="button"

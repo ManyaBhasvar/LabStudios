@@ -221,6 +221,7 @@ Configure in `.env.local` (and Vercel project environment variables; never commi
 | `test:integration:scholarship` | `npm run test:integration:scholarship` | Run Scholarship Discovery Agent DB & Private Storage integration test (fixture AI/Tavily) |
 | `test:integration:scholarship-live` | `npm run test:integration:scholarship-live` | Run opt-in live Scholarship Discovery Agent execution (`RUN_LIVE_SCHOLARSHIP_TESTS=true`) |
 | `test:integration:agent-studio` | `npm run test:integration:agent-studio` | Run Agent Studio CRUD, owner isolation, optimistic concurrency & snapshot integration test (real Supabase) |
+| `test:integration:run-workspace` | `npm run test:integration:run-workspace` | Run Checkpoint 12 Run Workspace API & orchestrator lifecycle integration test (real Supabase) |
 | `test:evaluation` | `npm run test:evaluation` | Run Basic-vs-Dynamic, Checkpoint 07 recovery, Checkpoint 08 verification/safety & Checkpoint 09 scholarship evaluations (`vitest.evaluation.config.mts`) |
 | `test:e2e` | `npm run test:e2e` | Run Playwright smoke tests (`tests/e2e`) |
 
@@ -239,7 +240,8 @@ Configure in `.env.local` (and Vercel project environment variables; never commi
 - **Checkpoint 09 (Completed):** Owner-scoped `scholarship-discovery` template & registry (`src/templates/`), privacy-safe `studentProfileSchema` & clearly labelled Gujarat Class 11 Science synthetic demo profile, deterministic scholarship requirement extractor, injectable-clock deadline verifier, numeric/scale/currency/boolean eligibility matcher, conservative source classifier & evidence-backed workbook verification adapter (`src/core/scholarship/`), `Eligibility Matching` trusted skill, 10 documented synthetic scholarship fixtures, unit/integration/evaluation (`T01`–`T10`) suites, and single verified live Scholarship Discovery Agent run (`npm run test:integration:scholarship-live`).
 - **Checkpoint 10 (Completed):** Reusable Application Shell (`AppShell`, `AppSidebar`, `AppHeader`, `MobileNavigation`, `PageContainer`), server-only owner-scoped workspace read model (`src/lib/dashboard/workspace-data.ts`), Dashboard (`/dashboard`), My Agents read-only view (`/agents`), Template Registry Gallery (`/templates`), semantic OKLCH status & motion tokens (`src/app/globals.css`), Anime.js `5.0.1` scoped entrance transitions with `prefers-reduced-motion`, Impeccable project artifacts (`PRODUCT.md`, `DESIGN.md`, `Context.md`, `Changelog.md`, `.impeccable/config.json`), Playwright multi-viewport & workspace isolation tests, and WCAG AA contrast fixes verified across all views.
 - **Checkpoint 11 (Completed):** Functional No-Code Agent Studio (`/studio/new`, `/studio/[id]`), Scholarship Discovery template & privacy-first student profile configurator (`/templates/scholarship-discovery`), owner-scoped agent APIs (`GET`/`POST /api/agents`, `GET`/`PATCH /api/agents/[id]`, `POST /api/templates/scholarship-discovery/instantiate`), privileged field rejection & optimistic concurrency (`updated_at`), template edit protection, connected CTAs on `/dashboard`, `/agents`, and `/templates`, plus unit, Supabase integration (`npm run test:integration:agent-studio`), and Playwright E2E tests.
-- **Not Yet Implemented:** Public run launch/advancement endpoints, Agent Workspace live execution UI, Harness Inspector, interactive approvals UI, artifact download interface, and run history page (Checkpoints 12–13).
+- **Checkpoint 12 (Completed):** Secure owner-scoped run execution APIs (`GET`/`POST /api/runs`, `GET /api/runs/[id]`, `GET /api/runs/[id]/events`, `POST /api/runs/[id]/{advance,pause,resume,stop,input}`), responsive 3-panel Agent Workspace (`/workspace/[id]`), client-driven bounded advance loop (never auto-starts on page load; closing the browser pauses client stepping until explicit `Resume`), Dynamic Harness Inspector (`Config`, `Intel`, `Usage`, `Verify`), Scholarship Discovery Workspace starter & live execution verified end-to-end against Gemini, Tavily, Supabase, and ExcelJS (`scholarship-discovery-results.xlsx`), plus unit (`tests/unit/runs/run-workspace.test.ts`), DB integration (`npm run test:integration:run-workspace`), rendered `impeccable detect` scans, and Playwright E2E tests.
+- **Not Yet Implemented:** Interactive human-approval decision UI and protected deletion execution endpoints, private artifact download endpoints/buttons, and dedicated History view (Checkpoint 13).
 
 ---
 
@@ -276,9 +278,22 @@ See [docs/BUILD_STATUS.md](docs/BUILD_STATUS.md) for detailed checkpoint trackin
 
 ---
 
+## Agent Workspace & Live Dynamic Harness Inspector (Checkpoint 12)
+
+- **Secured Owner-Scoped Run APIs (`src/lib/runs/{schemas,event-formatters,api-helpers,run-read-model,run-service}.ts`, `src/app/api/runs/`):**
+  - `GET` / `POST /api/runs`: Lists owner-scoped runs (filterable by `agentId`) or validates & initializes new runs strictly bound to the authenticated `das_demo_session` owner and `executionMode: "dynamic"` (explicitly rejecting `executionMode`, `ownerId`, `snapshot`, or limit override fields, enforcing `validateRequestOrigin`, and deduplicating identical `clientSubmissionId` submits).
+  - `GET /api/runs/[id]` & `GET /api/runs/[id]/events`: Returns sanitized run detail and incremental sequence-cursor events (`?afterSequence=`), masking `storage_reference` paths and stripping lease tokens while retaining numeric token/compaction telemetry counters.
+  - `POST /api/runs/[id]/{advance,pause,resume,stop,input}`: Drives `CoreAgentOrchestrator` step-by-step under PostgreSQL atomic leases (`acquire_run_lease`), supports idempotent `pause` & `stop`, checkpoint reconciliation on `resume`, and typed `awaiting_input` clarification submission.
+  - **Execution Model Boundary:** Execution advances exclusively via bounded client-driven `/advance` calls (`useAgentRun` hook). Navigating away or closing the browser halts further `/advance` dispatches immediately; committed checkpoints & journal state remain persisted in PostgreSQL so returning to `/workspace/[id]?runId=...` leaves active/interrupted runs idle until the user clicks `Resume`.
+- **Responsive 3-Pane Workspace & Harness Inspector (`src/components/workspace/`, `src/components/harness-inspector/`, `/workspace/[id]`):**
+  - Left Run Sidebar (collapsed to `Sheet` drawer on `< xl`), middle Execution Stream (`RunStatus`, `ExecutionControls`, `TaskComposer`, `ExecutionPlan`, `ExecutionTimeline` with incremental `/events` polling + smart auto-scroll, `ClarificationForm`, `WaitingState`, `ArtifactSummary` metadata without Checkpoint 13 downloads, and `ResultSummary`), and right **Dynamic Harness Inspector** (`Config`, `Intel`, `Usage`, `Verify` tabs displaying compiled `RuntimeHarnessConfig`, `C0`–`C6` compaction deltas, dynamic tool/skill gating, `LoopDetector`/replan metrics, `AdaptiveRecoveryEngine` journal state, `ResourceGovernor` budgets, `EvidenceLedger`, `VerificationReport`, and `SafetyKernel` boundaries).
+
+---
+
 ## AI Assistant & Dependency Disclosure
 
 - Code, migrations, fixtures, tests, and documentation were developed with AI engineering assistance during Edvinci AI Hackathon 2026.
 - Checkpoint 04 added `exceljs` (`4.4.0`) for in-memory XLSX workbook generation and used native server-side `fetch` for Tavily REST APIs.
 - Checkpoint 10 added `animejs` (`^5.0.1`) for scoped, reduced-motion-aware UI transitions alongside shadcn/ui `separator`, `skeleton`, `sheet`, and `tooltip` primitives.
 - Checkpoint 11 added shadcn/ui `base-nova` primitives (`input`, `textarea`, `label`, `select`, `switch`, `checkbox`, `alert`, `dialog`) generated via `npx shadcn@latest add`.
+- Checkpoint 12 added shadcn/ui `base-nova` primitives (`tabs`, `progress`, `scroll-area`) generated via `npx shadcn@latest add`.

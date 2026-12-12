@@ -1,6 +1,6 @@
 import { Suspense } from "react";
 import Link from "next/link";
-import { Bot, FileSpreadsheet, FileText, Pencil, Plus, Wrench } from "lucide-react";
+import { Bot, FileSpreadsheet, FileText, Pencil, Play, Plus, Wrench } from "lucide-react";
 import AgentsLoading from "@/app/(app)/agents/loading";
 import { PageContainer } from "@/components/layout/page-container";
 import { EmptyState, ErrorState } from "@/components/shared/empty-state";
@@ -120,13 +120,22 @@ async function AgentsContent() {
                       Updated {formatRelativeOrShortDate(agent.updatedAt)}
                     </span>
                   </div>
-                  <Link
-                    href={`/studio/${agent.id}`}
-                    className={buttonVariants({ variant: "outline", size: "sm" })}
-                  >
-                    <Pencil data-icon="inline-start" aria-hidden="true" />
-                    <span>Edit Agent</span>
-                  </Link>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Link
+                      href={`/studio/${agent.id}`}
+                      className={buttonVariants({ variant: "outline", size: "sm" })}
+                    >
+                      <Pencil data-icon="inline-start" aria-hidden="true" />
+                      <span>Edit Agent</span>
+                    </Link>
+                    <Link
+                      href={`/workspace/${agent.id}`}
+                      className={buttonVariants({ variant: "default", size: "sm" })}
+                    >
+                      <Play data-icon="inline-start" aria-hidden="true" />
+                      <span>Open Workspace</span>
+                    </Link>
+                  </div>
                 </CardFooter>
               </Card>
             );

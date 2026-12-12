@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { ArrowRight, Bot, FileSpreadsheet, FileText } from "lucide-react";
+import { ArrowRight, Bot, FileSpreadsheet, FileText, Play } from "lucide-react";
 import { EmptyState } from "@/components/shared/empty-state";
 import { SectionHeading } from "@/components/shared/page-heading";
 import { Badge } from "@/components/ui/badge";
@@ -81,6 +81,13 @@ export function RecentAgents({
                   <span className="font-mono tabular-nums">
                     {formatRelativeOrShortDate(agent.updatedAt)}
                   </span>
+                  <Link
+                    href={`/workspace/${agent.id}`}
+                    className={buttonVariants({ variant: "outline", size: "sm" })}
+                  >
+                    <Play data-icon="inline-start" aria-hidden="true" />
+                    <span>Open Workspace</span>
+                  </Link>
                 </div>
               </div>
             );

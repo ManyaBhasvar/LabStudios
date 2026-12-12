@@ -33,3 +33,19 @@
   - Connected real Checkpoint 11 CTAs on `/dashboard`, `/agents`, `/templates`, and `APP_NAVIGATION_GROUPS` (`Agent Studio`).
 - **Accessibility & Responsive Refinements:**
   - Added `<label htmlFor>` bindings, `aria-invalid`, `aria-describedby`, `role="alert"` error banners, fixed-locale `.toLocaleString("en-US")`, and verified responsive layout with zero horizontal overflow at `1440×900`, `1280×800`, and `390×844`.
+
+## [2026-12-12 22:15]
+
+### [Category: UI]
+- **Design Skills Applied:**
+  - `ui-ux-pro-max`: Queried three-panel execution workspace composition, `aria-live` incremental polling progress, and keyboard tab panels (`agent execution workspace live timeline inspector three panel dark`, `accessible live region status updates polling progress`, `tabs keyboard navigation`, `error recovery loading feedback`).
+  - `impeccable`: Inspected live rendered Workspace (`npx impeccable detect --cdp 9222 --no-advisory`), identified desktop `first-viewport-column-overflow` (center stream stretched `241%` vs inspector `97%`), balanced desktop `xl:` column heights (`max-h-[calc(100vh-10.5rem)] overflow-y-auto`), and verified `0` primary findings on `1280×800` and `390×844` plus `0` findings across `npx impeccable detect src/` (`255` files).
+  - `shadcn`: Installed `tabs`, `progress`, and `scroll-area` primitives (`@base-ui/react` render function pattern for `ProgressValue`), `Sheet` for mobile runs drawer, and `Dialog` confirmation modal for `Stop Run`.
+  - `anime-js`: Retained existing `MotionStaggerGroup` and CSS motion tokens for subtle `Operate`-mode transitions with full `prefers-reduced-motion` bypass.
+  - `UISKILL.md`: Maintained single-DOM grid layout (preventing duplicate HTML IDs across desktop/mobile toggle), WCAG AA status contrast, explicit Checkpoint 13 boundaries, and updated `PRODUCT.md`, `DESIGN.md`, `Context.md`, and `Changelog.md`.
+- **UI & Functionality Changes:**
+  - Built `/workspace/[id]` (`src/app/(app)/workspace/[id]/page.tsx`, `loading.tsx`), client execution controller (`src/hooks/use-agent-run.ts`, `use-run-events.ts`, `src/lib/runs/client.ts`), and 13 Workspace + 12 Dynamic Harness Inspector components (`src/components/workspace/*`, `src/components/harness-inspector/*`).
+  - Added `"Open Workspace"` entry navigation across `/agents`, `/dashboard` recent agents, `/studio/[id]` (guarded by unsaved-changes check), and `APP_NAVIGATION_GROUPS` without adding Checkpoint 13 approval action buttons or artifact download buttons.
+  - Added secure owner-scoped Run APIs (`GET`/`POST /api/runs`, `GET /api/runs/[id]`, `GET /api/runs/[id]/events`, `POST /api/runs/[id]/{advance,pause,resume,stop,input}`) bound strictly to `executionMode: "dynamic"` and signed `das_demo_session` ownership.
+- **Accessibility & Responsive Refinements:**
+  - Added `aria-live="polite"` execution status banners, keyboard-navigable Base UI tabs (`Config`, `Intel`, `Usage`, `Verify`), single-instance form/input controls across viewports, and zero horizontal overflow across `1440×900`, `1280×800`, and `390×844`.

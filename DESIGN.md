@@ -62,7 +62,7 @@ components:
 Dynamic AI Agent Studio uses an understated dark graphite workspace built for clarity during technical workflows. Interfaces rely on cool-tinted charcoal layers, 1px hairline borders, crisp alignment, and restrained indigo accents rather than decorative glows, gradients, or heavy shadows.
 
 **Key Characteristics:**
-- **Operate-mode clarity** across `/dashboard`, `/agents`, `/templates`, `/studio/new`, `/studio/[id]`, and `/templates/scholarship-discovery`.
+- **Operate-mode clarity** across `/dashboard`, `/agents`, `/templates`, `/studio/new`, `/studio/[id]`, `/templates/scholarship-discovery`, and `/workspace/[id]`.
 - **Intentional surface hierarchy** (graphite canvas → sidebar layer → charcoal panels) with hairline section dividers in multi-section editors (`divide-y divide-border`) rather than nested cards inside cards.
 - **Status states** combine semantic color, crisp Lucide icons, and accessible text labels.
 

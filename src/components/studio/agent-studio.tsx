@@ -146,6 +146,7 @@ export function AgentStudio({
   });
   const [isSaving, setIsSaving] = useState(false);
   const [discardDialogOpen, setDiscardDialogOpen] = useState(false);
+  const [pendingLeaveTarget, setPendingLeaveTarget] = useState<string>("/agents");
   const [clientSubmissionId] = useState(() =>
     typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
       ? crypto.randomUUID()
@@ -275,10 +276,22 @@ export function AgentStudio({
 
   function handleCancel() {
     if (isDirty) {
+      setPendingLeaveTarget("/agents");
       setDiscardDialogOpen(true);
       return;
     }
     router.push("/agents");
+  }
+
+  function handleOpenWorkspace() {
+    if (!initialAgent?.id) return;
+    const target = `/workspace/${initialAgent.id}`;
+    if (isDirty) {
+      setPendingLeaveTarget(target);
+      setDiscardDialogOpen(true);
+      return;
+    }
+    router.push(target);
   }
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
@@ -423,6 +436,15 @@ export function AgentStudio({
             >
               Scholarship Template
             </Link>
+            {mode === "edit" && initialAgent?.id ? (
+              <button
+                type="button"
+                onClick={handleOpenWorkspace}
+                className={buttonVariants({ variant: "default", size: "sm" })}
+              >
+                <span>Open Workspace</span>
+              </button>
+            ) : null}
           </div>
         }
       />
@@ -578,6 +600,7 @@ export function AgentStudio({
             isSaving={isSaving}
             onReset={handleReset}
             onCancel={handleCancel}
+            onOpenWorkspace={mode === "edit" ? handleOpenWorkspace : undefined}
           />
         </div>
       </form>
@@ -587,7 +610,7 @@ export function AgentStudio({
         onOpenChange={setDiscardDialogOpen}
         onConfirmDiscard={() => {
           setDiscardDialogOpen(false);
-          router.push("/agents");
+          router.push(pendingLeaveTarget);
         }}
       />
     </MotionStaggerGroup>

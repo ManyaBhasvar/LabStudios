@@ -3,7 +3,7 @@
 ## UI/Motion
 
 - **Design System Source of Truth:** [src/app/globals.css](file:///d:/Edvinci/src/app/globals.css) and [DESIGN.md](file:///d:/Edvinci/DESIGN.md), paired with [PRODUCT.md](file:///d:/Edvinci/PRODUCT.md).
-- **Selected Component Foundation:** `shadcn/ui` (`base-nova` preset using `@base-ui/react` primitives, Tailwind CSS v4, and `lucide-react` icons). Installed components: `alert`, `badge`, `button`, `card`, `checkbox`, `dialog`, `input`, `label`, `select`, `separator`, `sheet`, `skeleton`, `switch`, `textarea`, `tooltip`.
+- **Selected Component Foundation:** `shadcn/ui` (`base-nova` preset using `@base-ui/react` primitives, Tailwind CSS v4, and `lucide-react` icons). Installed components: `alert`, `badge`, `button`, `card`, `checkbox`, `dialog`, `input`, `label`, `progress`, `scroll-area`, `select`, `separator`, `sheet`, `skeleton`, `switch`, `tabs`, `textarea`, `tooltip`.
 - **Motion Library:** `animejs` (`^5.0.1`) using named ESM imports (`createScope`, `animate`, `stagger`).
 - **Motion Budget Classification:** **Subtle / Utility (`Operate` mode)** — functional state feedback (`100ms–150ms` CSS transitions for hover/focus) and restrained one-time initial entrance staggers (`<= 250ms`, `translateY(8px -> 0)` + opacity only) via scoped React refs (`createScope`). No decorative bounce, particle, parallax, or continuous background animations.
 - **Shared Motion Tokens (`src/app/globals.css`):**
@@ -21,3 +21,4 @@
   - Preserved `@base-ui/react` `render` prop conventions rather than switching to Radix `asChild`.
   - Used a single hairline-divided summary strip on the dashboard rather than repetitive icon-boxed metric cards, minimizing visual noise and card nesting.
   - Structured the Checkpoint 11 Agent Studio (`/studio/new`, `/studio/[id]`) using sticky left section navigation, flat hairline-divided configuration sections (zero nested card-inside-card boxes), and a sticky right live summary panel, paired with `bg-background/75` scrim dialogs matching `sheet.tsx`.
+  - Structured the Checkpoint 12 Agent Workspace (`/workspace/[id]`) as a responsive 3-pane desktop IDE layout (`230px` Run Sidebar | fluid Execution Stream | `360px` Dynamic Harness Inspector with `Config`, `Intel`, `Usage`, `Verify` tabs) bounded on `xl` (`max-h-[calc(100vh-10.5rem)]`) so all three columns balance inside the first viewport (`1280×800`) without stretching past the fold, and collapsing into an `Execution` / `Harness Inspector` view switcher plus `Runs` `Sheet` on mobile (`390×844`).

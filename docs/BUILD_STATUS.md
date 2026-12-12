@@ -21,7 +21,8 @@
 | Checkpoint 09 | Scholarship Discovery Agent | Completed | Reusable `scholarship-discovery` template, privacy-safe `studentProfileSchema` + synthetic Gujarat Class 11 demo profile, deterministic deadline/eligibility/source/dedup/ranking/workbook engine & `CompletionVerifier` adapter (`src/core/scholarship/`), 10 synthetic fixtures, unit/eval (`T01`–`T10`)/Supabase integration tests, and single verified live run via shared `CoreAgentOrchestrator` |
 | Checkpoint 10 | Application Layout, Dashboard, Navigation & Design System | Completed | App Shell (`AppSidebar`, `MobileNavigation`, `AppHeader`, `PageContainer`), server-only workspace read model, `/dashboard`, `/agents`, `/templates`, OKLCH semantic + motion tokens, Anime.js `5.0.1`, shadcn primitives, `PRODUCT.md`/`DESIGN.md`/`Context.md`/`Changelog.md`, WCAG AA contrast polish, `impeccable detect` clean scans, and Playwright multi-viewport & workspace isolation tests |
 | Checkpoint 11 | Functional No-Code Agent Studio & Scholarship Template Setup | Completed | Owner-scoped APIs (`/api/agents`, `/api/agents/[id]`, `/api/templates/scholarship-discovery/instantiate`), 3-panel Studio (`/studio/new`, `/studio/[id]`), Scholarship profile & `Load Sample Profile` setup (`/templates/scholarship-discovery`), shadcn form primitives, optimistic concurrency (`409`), privileged override rejection (`400`), template guardrails, connected Dashboard/Agents/Templates actions, unit + DB integration (`test:integration:agent-studio`) + Playwright E2E passing |
-| Checkpoint 12+ | Agent Workspace, Execution APIs, Harness Inspector & Approvals UI | Not Started | Deferred to subsequent checkpoints |
+| Checkpoint 12 | Agent Workspace, Run APIs & Live Dynamic Harness Inspector | Completed | Owner-scoped Run APIs (`/api/runs`, `/api/runs/[id]`, `/events`, `/advance`, `/pause`, `/resume`, `/stop`, `/input`), 3-panel `/workspace/[id]` & Harness Inspector (`Config`, `Intel`, `Usage`, `Verify`), `tabs`/`progress`/`scroll-area`, single live Scholarship Workspace run (`4` steps, `45.0s` / `50.58s` E2E, Harness `v5`, `4` compactions, `6` evidence records, `scholarship-discovery-results.xlsx`), `impeccable detect` clean scans (`0` findings), unit (`6/6`) + DB integration (`test:integration:run-workspace`) + Playwright (`10/10`) passing |
+| Checkpoint 13+ | Interactive Approvals UI, Artifact Downloads & History View | Not Started | Deferred to subsequent checkpoint |
 
 ---
 
@@ -56,17 +57,37 @@
 
 ---
 
+## Checkpoint 12 — Implemented Scope
+
+- **Secured Owner-Scoped Run APIs (`src/lib/runs/{schemas,event-formatters,api-helpers,run-read-model,run-service}.ts`, `src/app/api/runs/`):**
+  - `GET` / `POST /api/runs`: Lists owner-scoped runs (filterable by `agentId`) or validates & initializes new runs strictly bound to signed `das_demo_session` ownership and `executionMode: "dynamic"` (rejecting `executionMode`, `ownerId`, `snapshot`, or limit overrides with `400`, enforcing `validateRequestOrigin`, and deduplicating identical `clientSubmissionId` submissions).
+  - `GET /api/runs/[id]` & `GET /api/runs/[id]/events`: Projects sanitized `WorkspaceRunDetail` DTOs and cursor-based incremental `run_events` (`?afterSequence=`), masking raw `storage_reference` paths and lease tokens while preserving token/compaction telemetry (`estimatedTokensBefore`, `estimatedTokensAfter`, `actualInputTokens`).
+  - `POST /api/runs/[id]/{advance,pause,resume,stop,input}`: Advances runs step-by-step through `CoreAgentOrchestrator` under atomic PostgreSQL leases, supports idempotent pause/stop requests, runs `AdaptiveRecoveryEngine` on resume, and handles typed `awaiting_input` clarification replies.
+  - **Execution Model & Interruption Boundary:** Execution uses bounded client-driven `/advance` ticks (`src/hooks/{use-agent-run,use-run-events}.ts`, `src/lib/runs/client.ts`) with single-in-flight ref locks, epoch stale-response guards, bounded transient backoff, and clean unmount abort. Opening `/workspace/[id]?runId=...` never auto-starts or auto-resumes existing/interrupted runs; closing the browser pauses further client stepping cleanly until explicit `Resume`.
+- **Responsive Agent Workspace & Dynamic Harness Inspector (`src/components/workspace/*`, `src/components/harness-inspector/*`, `src/app/(app)/workspace/[id]/`):**
+  - Installed shadcn/ui `base-nova` primitives (`tabs`, `progress`, `scroll-area`) alongside existing `Sheet` and `Dialog` (confirming `Stop Run`).
+  - Desktop `xl:` 3-panel grid (`230px` Run Sidebar | fluid Execution Stream | `360px` Dynamic Harness Inspector with `xl:max-h-[calc(100vh-10.5rem)] xl:overflow-y-auto` balance) collapsing cleanly to mobile view switcher (`Execution` / `Harness Inspector`) + `Runs` drawer (`Sheet`) without duplicate DOM IDs.
+  - Wired `"Open Workspace"` entry actions across `/agents`, `/dashboard` recent agents, `/studio/[id]` (guarded by unsaved-changes check), and `APP_NAVIGATION_GROUPS`.
+
+### Bounded Live Execution Summary (Local Production UI -> Gemini + Tavily + Supabase)
+
+- Executed one live end-to-end Scholarship Discovery Agent run instantiated through `/templates/scholarship-discovery` (`Load Sample Profile`) and launched from `/workspace/[id]` UI composer:
+  - **Result:** `completed` (`elapsedMs=50582` browser end-to-end; UI reported run duration `45.0s`), `4` tool steps, `Harness v5` (`research_and_compare`), `4` context compactions (`4,254` actual provider input tokens), `6` evidence records retrieved & displayed, generated 3-sheet `scholarship-discovery-results.xlsx`, zero console/page errors, zero horizontal overflow.
+
+---
+
 ## Verification & Test Results
 
-- **Lint & Typecheck (`npm run lint`, `npm run typecheck`):** Passed with `0` errors after final code edits.
-- **Unit Tests (`npm run test`):** `28` test files, `137` tests passed (including `tests/unit/agents/agent-studio.test.ts`).
-- **Database Integration (`npm run test:integration`, `npm run test:integration:agent-studio`):** `2/2` health/isolation tests and `1/1` Agent Studio CRUD, IDOR block, privileged field rejection, `409` optimistic concurrency, scholarship `not_provided` preservation, and immutable run snapshot test passed against live Supabase PostgreSQL.
-- **Impeccable Detector (`npx impeccable detect --no-advisory`):** `0` findings on `/dashboard`, `/agents`, `/templates/scholarship-discovery`, and `/studio/new` mobile (`390×844`); `1` intentional advisory layout warning (`first-viewport-column-overflow`) on desktop `/studio/new` caused by the sticky left navigation & right summary panels flanking the 10-section Studio form.
-- **Production Build & Playwright E2E (`npm run build`, `npm run test:e2e`):** `next build` (`16.5.1` Turbopack) compiled cleanly across all 14 routes; `8/8` Chromium Playwright tests passed covering full custom agent create/reload/edit, output-tool compatibility fix, unsaved-changes guard, Scholarship template `Load Sample Profile` + modification + persistence, cross-session API/route isolation (`404`/`400`/`401`), `prefers-reduced-motion`, `1440×900`/`1280×800`/`390×844` viewports, and zero console/hydration errors.
+- **Lint & Typecheck (`npm run lint`, `npm run typecheck`):** Passed with `0` errors on final Checkpoint 12 code.
+- **Unit Tests (`npm run test`):** `29` test files, `143` tests passed (including `tests/unit/runs/run-workspace.test.ts` — `6/6`).
+- **Database Integration (`npm run test:integration`, `npm run test:integration:agent-studio`, `npm run test:integration:run-workspace`, `npm run test:integration:scholarship`):** All suites passed against live Supabase PostgreSQL & Private Storage (`2/2`, `1/1`, `1/1` in `27.7s`, and `1/1` in `14.4s`).
+- **Controlled Evaluation (`npm run test:evaluation`):** `11/11` tests passed (Basic vs Dynamic `1`–`8`, Recovery `R01`–`R08`, Verification/Safety `V01`–`V06`/`S01`–`S06`, Scholarship `T01`–`T10`).
+- **Impeccable Detector (`npx impeccable detect`):** Static `src/` scan (`255` files) exited `0`; rendered CDP scans (`npx impeccable detect --cdp 9222 --no-advisory --json`) on populated `/workspace/[id]` exited `0` (`[]` findings) on both `1280×800` desktop and `390×844` mobile viewports.
+- **Production Build & Playwright E2E (`npm run build`, `npm run test:e2e`):** `next build` (`16.5.1` Turbopack) compiled all `16` routes cleanly; `10/10` Chromium Playwright tests passed (`28.2s`) covering custom & template agent flows, `/workspace/[id]` composer validation, live DB run creation, Pause/Stop/reload persistence, clarification submission via `/api/runs/[id]/input`, `awaiting_approval` barrier display, completed Inspector tabs (`Config`, `Intel`, `Usage`, `Verify`), cross-session isolation, mobile `390×844` tabs, and zero console/page errors.
 
 ---
 
 ## Known Limitations
 
-1. **Deferred Checkpoint 12+ Scope:** Public run execution APIs, `/workspace/[id]` task execution UI, Harness Inspector, interactive approvals UI, artifact download controls, and History view remain deferred to Checkpoints 12–13.
-2. **Unrelated Working-Tree Files Preserved:** Pre-existing uncommitted local files (`.env.example`, `components.json`, `src/lib/{client,middleware,server}.ts`) remain unstaged and untouched outside Checkpoint 11 commits.
+1. **Deferred Checkpoint 13+ Scope:** Interactive human-approval decision UI & protected deletion execution controls (`awaiting_approval` action buttons), private artifact download endpoints/buttons, and dedicated run History page remain deferred to Checkpoint 13.
+2. **Unrelated Working-Tree Files Preserved:** Pre-existing uncommitted local files (`.env.example`, `components.json`, `src/lib/{client,middleware,server}.ts`) remain unstaged and untouched outside Checkpoint 12 commits.
