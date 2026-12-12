@@ -393,17 +393,28 @@ describe("Checkpoint 07 Recovery & Resource Governance Supabase Integration", ()
         expect(events.some((e) => e.event_type === "recovery_completed")).toBe(true);
         expect(steps.filter((s) => s.action_name === "web_search")).toHaveLength(1);
 
-        // Destructive delete_artifact approval gate cannot be bypassed
+        // Destructive delete_artifact approval gate cannot be bypassed on the run's own disposable artifact
         const approvalCheckRun = await orch2.startRun({
           agentId: agent.id,
           ownerId: ownerA,
-          userRequest: "Delete artifacts",
+          userRequest: "Create report then request deletion",
         });
+        const disposable = await storage.saveArtifact({
+          ownerId: ownerA,
+          runId: approvalCheckRun.id,
+          invocationId: crypto.randomUUID(),
+          filename: "disposable.md",
+          fileFormat: "md",
+          mimeType: "text/markdown",
+          bytes: new TextEncoder().encode("# Disposable\nTest approval gate."),
+        });
+        createdStoragePaths.push(disposable.storage_reference);
+
         const deleteGateway = createScriptedRecoveryGateway([
           {
             type: "call_tool",
             toolName: "delete_artifact",
-            arguments: { artifactId: xlsxArtifact!.id, reason: "Cleanup" },
+            arguments: { artifactId: disposable.id, reason: "Cleanup" },
             summary: "Attempt destructive deletion",
           },
         ]);
@@ -422,8 +433,8 @@ describe("Checkpoint 07 Recovery & Resource Governance Supabase Integration", ()
         await expect(
           approvalOrch.resumeRun(approvalCheckRun.id, { ownerId: ownerA })
         ).rejects.toThrow(/approval/i);
-        // Artifact still intact in storage & DB
-        const stillThere = await storage.downloadArtifact(ownerA, xlsxArtifact!.id);
+        // Artifact still intact in storage & DB while awaiting explicit decision
+        const stillThere = await storage.downloadArtifact(ownerA, disposable.id);
         expect(stillThere.bytes.byteLength).toBeGreaterThan(0);
         await approvalOrch.requestStop(approvalCheckRun.id, ownerA);
 

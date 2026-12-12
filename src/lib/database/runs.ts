@@ -306,6 +306,7 @@ export interface CommitRunAdvancePayload {
   } | null;
   harnessConfig?: Record<string, unknown> | null;
   harnessConfigVersion?: number | null;
+  verificationReport?: Record<string, unknown> | null;
 }
 
 export async function commitRunAdvanceForOwner(
@@ -332,6 +333,7 @@ export async function commitRunAdvanceForOwner(
     p_checkpoint: payload.checkpoint ?? null,
     p_harness_config: payload.harnessConfig ?? null,
     p_harness_config_version: payload.harnessConfigVersion ?? null,
+    p_verification_report: payload.verificationReport ?? null,
   });
 
   if (error) {

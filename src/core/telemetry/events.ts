@@ -56,6 +56,26 @@ export const RUN_EVENT_TYPES = [
   "resource_warning",
   "session_quota_exceeded",
   "global_capacity_exceeded",
+  // Checkpoint 08 Verification & Safety Events
+  "verification_started",
+  "source_verified",
+  "claim_verified",
+  "claim_unverified",
+  "claim_contradicted",
+  "criterion_passed",
+  "criterion_failed",
+  "artifact_verified",
+  "verification_completed",
+  "verification_failed",
+  "policy_violation_blocked",
+  "unsafe_action_blocked",
+  "approval_requested",
+  "approval_granted",
+  "approval_rejected",
+  "approval_expired",
+  "protected_action_started",
+  "protected_action_completed",
+  "protected_action_failed",
 ] as const;
 
 export type RunEventType = (typeof RUN_EVENT_TYPES)[number];

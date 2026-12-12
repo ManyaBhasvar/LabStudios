@@ -47,6 +47,7 @@ export interface RunRecord {
   started_at: string | null;
   completed_at: string | null;
   error_info: Record<string, unknown> | null;
+  verification_report?: Record<string, unknown> | null;
   created_at: string;
   updated_at: string;
 }

@@ -1,5 +1,7 @@
 import "server-only";
 import { z } from "zod";
+import { classifyToolRisk } from "@/core/safety/risk-classifier";
+import { checkArgumentsSafetyPolicy } from "@/core/safety/policies";
 import {
   ToolError,
   mapToolErrorToResultStatus,
@@ -68,7 +70,7 @@ export class ToolGateway {
         invocationId
       );
 
-      // 3. Validate input schema.
+      // 3. Validate input schema and safety policy boundaries.
       const inputCheck = tool.inputSchema.safeParse(rawInput);
       if (!inputCheck.success) {
         const issues = inputCheck.error.issues
@@ -85,6 +87,23 @@ export class ToolGateway {
           toolId: tool.id,
           invocationId,
         });
+      }
+
+      if (typeof rawInput === "object" && rawInput !== null && !Array.isArray(rawInput)) {
+        const policyCheck = checkArgumentsSafetyPolicy({
+          toolId: tool.id,
+          argumentsObj: rawInput as Record<string, unknown>,
+          trustedOwnerId: context.ownerId,
+        });
+        if (!policyCheck.allowed) {
+          throw new ToolError({
+            code: "PERMISSION_DENIED",
+            message: policyCheck.reason ?? "Tool arguments violated platform safety policy.",
+            retryable: false,
+            toolId: tool.id,
+            invocationId,
+          });
+        }
       }
 
       // 4. Check agent tool permissions (never trust model assertions).
@@ -113,8 +132,13 @@ export class ToolGateway {
         });
       }
 
-      // 6. Check trusted agent configuration & destructive/approval gate.
-      if (tool.riskLevel === "destructive" || tool.requiresApproval) {
+      // 6. Check immutable Safety Kernel risk classification & destructive/approval gate.
+      const immutableRisk = classifyToolRisk(tool.id, tool.riskLevel);
+      if (
+        immutableRisk === "destructive" ||
+        tool.riskLevel === "destructive" ||
+        tool.requiresApproval
+      ) {
         throw new ToolError({
           code: "APPROVAL_REQUIRED",
           message: `Tool "${tool.id}" requires explicit human approval and is disabled for autonomous execution.`,

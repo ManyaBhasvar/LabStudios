@@ -113,9 +113,10 @@ function summarizeToolData(
 function mapEvidenceReferences(
   toolName: string,
   refs: ToolEvidenceReference[],
-  truncatedFlag?: boolean
+  truncatedFlag?: boolean,
+  fullWebpageContent?: string
 ): HandleCallToolOutcome["evidenceRows"] {
-  return refs.map((ref) => ({
+  return refs.map((ref, idx) => ({
     source_url: ref.sourceUrl,
     excerpt: (ref.excerpt ?? "").slice(0, 2000),
     source_reference: {
@@ -128,6 +129,9 @@ function mapEvidenceReferences(
     metadata: {
       isDiscoveryOnly: Boolean(ref.isDiscoveryOnly),
       truncated: Boolean(truncatedFlag),
+      ...(idx === 0 && typeof fullWebpageContent === "string" && fullWebpageContent.length > 0
+        ? { fullContent: fullWebpageContent.slice(0, 8000) }
+        : {}),
     },
   }));
 }
@@ -224,10 +228,20 @@ export async function handleCallToolDecision(
   }
 
   const summarized = summarizeToolData(decision.toolName, result);
+  const rawWebContent =
+    result.status === "success" &&
+    decision.toolName === "read_webpage" &&
+    typeof result.data === "object" &&
+    result.data !== null &&
+    typeof (result.data as Record<string, unknown>).content === "string"
+      ? ((result.data as Record<string, unknown>).content as string)
+      : undefined;
+
   const evidenceRows = mapEvidenceReferences(
     decision.toolName,
     result.evidenceReferences,
-    summarized.truncated
+    summarized.truncated,
+    rawWebContent
   );
 
   return {

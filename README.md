@@ -142,6 +142,22 @@ What is genuinely adaptive: context selection and deterministic compaction, stag
 
 ---
 
+## Evidence-Based Verification, Safety Kernel & Human Approval Engine (Checkpoint 08)
+
+### Evidence Ledger, Verification Statuses & Source/Claim Checks (`src/core/verification/`)
+- **Structured Evidence Ledger (`evidence-ledger.ts`, `schemas.ts`):** Classifies run records into distinct reliability categories (`discovery_snippet`, `retrieved_source`, `verified_excerpt`, `structured_value`, `model_interpretation`, `user_input`) with SHA-256 content hashes and truncation flags. Search snippets alone are never treated as verified proof of factual claims.
+- **Verification Statuses (`types/evidence.ts`):** Explicitly separates `verified`, `partially_verified`, `unverified`, `contradicted`, `unknown`, and `requires_review`. Missing values remain `unknown` rather than being fabricated, explicit zero values are preserved, malformed dates (e.g. `2026-02-31`) fail deterministic checks, and conflicting values across sources are flagged as `contradicted`.
+- **Source & Claim Verification (`source-verifier.ts`, `claim-verifier.ts`):** Verifies URL validity, run association, extraction completeness/truncation, duplicate URLs, and literal (whitespace-normalized) excerpt presence inside stored retrieved webpage content without mutating source text. Official-source status remains `unknown` unless backed by verified authority rules (never inferred solely from titles or domains).
+- **Automated Semantic Limitation:** Deterministic checks verify excerpt presence, URL/run provenance, structured formats, and Excel/Markdown structural integrity—a verified excerpt proves the quote appeared on that retrieved page, not that the page itself is factually infallible. Free-text custom prose criteria and open semantic claims remain `unverified` or `requires_review` for human confirmation.
+- **Success Criteria & Artifact Verification (`criteria-evaluator.ts`, `artifact-verifier.ts`, `engine.ts`, `completion-verifier.ts`):** Re-downloads ready artifacts from private Storage, validates `.xlsx` sheets/columns/rows/formula-injection safety via ExcelJS and `.md` UTF-8 size/structure, builds a persisted `VerificationReport` (`runs.verification_report`), and prevents premature `finish` proposals while emitting actionable adaptation hints within budget.
+
+### Immutable Safety Kernel & Backend Human Approval Lifecycle (`src/core/safety/`, `src/core/approvals/`)
+- **Centralized Safety Kernel (`kernel.ts`, `risk-classifier.ts`, `permissions.ts`, `policies.ts`, `action-validator.ts`):** Enforced both in `CoreAgentOrchestrator` and inside `ToolGateway`. Classifies registered tools immutably (`web_search`, `read_webpage`, `read_knowledge` -> `read`; `generate_spreadsheet`, `generate_report` -> `write`; `delete_artifact` -> `destructive`), blocks secret-exfiltration strings, blocks cross-owner impersonation and unauthorized tool proposals, scans external extracts for prompt-injection directives (`UNTRUSTED_EXTERNAL_DIRECTIVE_DETECTED`), and protects runtime harness invariants.
+- **Exact Action Binding & Human Approvals (`approvals/engine.ts`, `action-binding.ts`, `lib/database/approvals.ts`, migrations `202612120007` & `202612120008`):** Binds pending approvals deterministically to `{ ownerId, runId, protectedAction, targetResource, canonicalPayload }` via SHA-256 `action_hash`. Prevents duplicate pending floods, rejects modified targets/hashes (`CONFLICT` 409), enforces expiration (`approval_expired`), blocks replay of rejected proposals, and validates signed demo-session / request origins when supplied.
+- **Protected Artifact Deletion & Recovery (`approvals/executor.ts`):** Executes explicit approved deletions only through `ProtectedActionExecutor`, atomically consuming/claiming the approval and journaling an `approval_execution` entry (`claim_approved_action_atomic`) *before* Storage `.remove()` and metadata `status = 'deleted'` update (`artifacts` audit row preserved; `downloadArtifact` rejects deleted rows). Storage deletion and DB finalization are separate steps: interrupted deletions verify Storage state cleanly via `reconcileInterruptedApprovalOperation` rather than blindly replaying deletion.
+
+---
+
 ## Environment Setup
 
 ```bash
@@ -177,8 +193,9 @@ Configure in `.env.local` (and Vercel project environment variables; never commi
 | `test:integration:artifacts` | `npm run test:integration:artifacts` | Run live Supabase private artifact storage & ExcelJS integration test |
 | `test:integration:orchestrator` | `npm run test:integration:orchestrator` | Run Core Orchestrator PostgreSQL & private Storage integration test (fixture AI/Tavily) |
 | `test:integration:recovery` | `npm run test:integration:recovery` | Run Crash Reconciliation, Lease Recovery & Resource Governor integration test (real Supabase) |
+| `test:integration:verification-safety` | `npm run test:integration:verification-safety` | Run Evidence Verification, Safety Kernel & Human Approval integration test (real Supabase) |
 | `test:integration:agent-live` | `npm run test:integration:agent-live` | Run opt-in end-to-end live agent execution test (Gemini, Tavily, ExcelJS, Supabase) |
-| `test:evaluation` | `npm run test:evaluation` | Run Basic-vs-Dynamic + Checkpoint 07 recovery failure evaluation (`vitest.evaluation.config.mts`) |
+| `test:evaluation` | `npm run test:evaluation` | Run Basic-vs-Dynamic, Checkpoint 07 recovery & Checkpoint 08 verification/safety evaluations (`vitest.evaluation.config.mts`) |
 | `test:e2e` | `npm run test:e2e` | Run Playwright smoke tests (`tests/e2e`) |
 
 ---
@@ -192,7 +209,8 @@ Configure in `.env.local` (and Vercel project environment variables; never commi
 - **Checkpoint 05 (Completed):** `CoreAgentOrchestrator`, PostgreSQL RPC lease/commit migration (`202612120004`), task analysis and automatic planning, state machine, deterministic budget guard, completion gate, database persistence modules, and orchestrator unit/integration tests.
 - **Checkpoint 06 (Completed):** Dynamic Harness Compiler, versioned runtime configurations (`202612120005`), outer adaptation controller, Adaptive Context Engine (`C0`–`C6`), Execution Intelligence & Loop Detector, bounded replanning, Dynamic Capability Engine with `ToolGateway` enforcement, 3 trusted runtime skills, 8-scenario controlled evaluation, and verified live dynamic execution (`npm run test:integration:agent-live`).
 - **Checkpoint 07 (Completed):** Persistent `operation_journal` & `resource_usage_windows` migration (`202612120006`), `CheckpointValidator` & `CheckpointManager`, `AdaptiveRecoveryEngine` & crash reconciliation (Scenarios A–E), expired-lease recovery, explicit `resumeRun`, `ResourceGovernor` (extended physical/logical limits, atomic pre-dispatch reservations, session & global quotas), recovery/resource telemetry, `R01`–`R08` failure evaluations, real Supabase recovery integration test (`npm run test:integration:recovery`), and live end-to-end agent regression passing with automatic transient `503` pause-and-resume recovery.
-- **Not Yet Implemented:** Full approval execution workflow UI/lifecycle, full scholarship eligibility verifier, Scholarship Discovery Agent workflow, Agent Studio UI, workspace/inspector UI, background durable queue workers, and public agent execution API routes.
+- **Checkpoint 08 (Completed):** Evidence Ledger & Verification Engine (`SourceVerifier`, `ClaimVerifier`, `CriteriaEvaluator`, ExcelJS `ArtifactVerifier`, `VerificationReport` persisted in `runs.verification_report`), immutable `SafetyKernel` (enforced in orchestrator + `ToolGateway`), backend `HumanApprovalEngine` & `ProtectedActionExecutor` (`202612120007` & `202612120008` atomic approval RPCs, exact SHA-256 `action_hash` binding, real approved deletion + rejection preservation + replay blocking), `V01`–`V06` & `S01`–`S06` controlled evaluations, real Supabase verification/safety integration test (`npm run test:integration:verification-safety`), and passing live agent regression.
+- **Not Yet Implemented:** Scholarship Discovery Agent workflow & scholarship-specific eligibility rules, Agent Studio UI, Dashboard / Workspace / Inspector UI, approval UI routes, background durable queue workers, MCP integrations, and public agent execution endpoints.
 
 See [docs/BUILD_STATUS.md](docs/BUILD_STATUS.md) for detailed checkpoint tracking.
 

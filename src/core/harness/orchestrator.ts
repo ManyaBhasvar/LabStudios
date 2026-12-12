@@ -2,6 +2,7 @@ import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { PrivateArtifactStorageService } from "@/lib/artifacts/storage";
 import { getAgentForOwner } from "@/lib/database/agents";
+import { resumeRunFromApprovalForOwner } from "@/lib/database/approvals";
 import { getLatestCheckpointForOwner } from "@/lib/database/checkpoints";
 import { DatabaseError } from "@/lib/database/errors";
 import { listEvidenceForOwner } from "@/lib/database/evidence";
@@ -17,11 +18,12 @@ import {
   requestRunCancellationForOwner,
 } from "@/lib/database/runs";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
+import { HumanApprovalEngine } from "@/core/approvals/engine";
+import type { ProtectedActionExecutionResult } from "@/core/approvals/executor";
 import { CapabilityEngine } from "@/core/capabilities/capability-engine";
 import { AdaptiveContextEngine } from "@/core/context/engine";
 import { AdaptationController } from "@/core/harness/adaptation-controller";
 import { compileDynamicHarness } from "@/core/harness/compiler";
-import { evaluateBasicCompletion } from "@/core/harness/completion";
 import {
   type RuntimeHarnessConfig,
   finalizeConfigTransition,
@@ -62,6 +64,7 @@ import {
   type ExtendedUsageCounters,
   parseExtendedUsageCounters,
 } from "@/core/resources/usage-tracker";
+import { SafetyKernel } from "@/core/safety/kernel";
 import { selectActiveSkills } from "@/core/skills/selector";
 import { buildRunEvent, type PendingRunEvent } from "@/core/telemetry/events";
 import {
@@ -83,6 +86,9 @@ import {
   buildResourceUsageRecordedEvent,
   buildResourceWarningEvent,
 } from "@/core/telemetry/resource-events";
+import { buildPolicyViolationBlockedEvent } from "@/core/telemetry/safety-events";
+import { evaluateCompletionWithVerification } from "@/core/verification/completion-verifier";
+import type { ApprovalRecord } from "@/types/approval";
 import { AIGateway, createDefaultAIGateway } from "@/providers/gateway";
 import {
   agentDecisionSchema,
@@ -125,6 +131,8 @@ function createInitialTaskState(): RunTaskState {
     replanCount: 0,
     pendingReplan: null,
     adaptationHistory: [],
+    rejectedApprovalHashes: [],
+    latestVerificationReport: null,
   };
 }
 
@@ -184,6 +192,11 @@ function parseTaskState(raw: unknown): RunTaskState {
     adaptationHistory: Array.isArray(rec.adaptationHistory)
       ? (rec.adaptationHistory as RunTaskState["adaptationHistory"])
       : [],
+    rejectedApprovalHashes: Array.isArray(rec.rejectedApprovalHashes)
+      ? (rec.rejectedApprovalHashes as string[])
+      : [],
+    latestVerificationReport:
+      (rec.latestVerificationReport as Record<string, unknown> | null) ?? null,
   };
 }
 
@@ -230,6 +243,8 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
   private readonly loopDetector = new LoopDetector();
   private readonly recoveryEngine = new AdaptiveRecoveryEngine();
   private readonly resourceGovernor: ResourceGovernor;
+  private readonly safetyKernel = new SafetyKernel();
+  private readonly approvalEngine = new HumanApprovalEngine();
 
   constructor(deps: CoreAgentOrchestratorDeps = {}) {
     this.client = deps.supabaseClient ?? createServerSupabaseClient();
@@ -408,6 +423,139 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
         .eq("owner_id", context.ownerId);
     }
     return this.advanceRun(runId, context);
+  }
+
+  async listRunApprovals(ownerId: string, runId: string): Promise<ApprovalRecord[]> {
+    return this.approvalEngine.listRunApprovals(this.client, ownerId, runId);
+  }
+
+  async resolveApproval(params: {
+    ownerId: string;
+    approvalId: string;
+    decision: "approved" | "rejected";
+    expectedActionHash: string;
+    reason?: string;
+    executeImmediately?: boolean;
+    httpRequest?: Request;
+    signedSessionToken?: string;
+  }): Promise<{
+    approval: ApprovalRecord;
+    executionResult?: ProtectedActionExecutionResult;
+    run: RunRecord;
+  }> {
+    const decided = await this.approvalEngine.submitApprovalDecision({
+      client: this.client,
+      ownerId: params.ownerId,
+      approvalId: params.approvalId,
+      decision: params.decision,
+      expectedActionHash: params.expectedActionHash,
+      reason: params.reason,
+      httpRequest: params.httpRequest,
+      signedSessionToken: params.signedSessionToken,
+    });
+
+    let executionResult: ProtectedActionExecutionResult | undefined;
+    if (decided.status === "approved" && params.executeImmediately !== false) {
+      executionResult = await this.approvalEngine.executeApprovedAction({
+        client: this.client,
+        artifactStorage: this.artifactStorage,
+        ownerId: params.ownerId,
+        approvalId: decided.id,
+        expectedActionHash: params.expectedActionHash,
+        targetArtifactId: decided.target_resource,
+      });
+    }
+
+    const currentRun = await this.getRun(decided.run_id, params.ownerId);
+    const latestCp = await getLatestCheckpointForOwner(
+      this.client,
+      params.ownerId,
+      decided.run_id
+    );
+    const taskState = parseTaskState(latestCp?.task_state);
+    const usage = parseExtendedUsageCounters(currentRun.usage_counters);
+
+    const nextRejected =
+      decided.status === "rejected"
+        ? Array.from(
+            new Set([...(taskState.rejectedApprovalHashes ?? []), decided.action_hash])
+          )
+        : taskState.rejectedApprovalHashes ?? [];
+
+    const deletedId =
+      executionResult?.executed && executionResult.deletedArtifactId
+        ? executionResult.deletedArtifactId
+        : null;
+
+    const obsSummary =
+      decided.status === "rejected"
+        ? `User rejected "${decided.protected_action}" on target ${decided.target_resource}; artifact preserved and action blocked from replay.`
+        : executionResult?.executed
+          ? executionResult.message
+          : `Approval granted (${decided.status}) for "${decided.protected_action}".`;
+
+    const nextTaskState: RunTaskState = {
+      ...taskState,
+      pendingApproval: null,
+      rejectedApprovalHashes: nextRejected,
+      generatedArtifactIds: deletedId
+        ? taskState.generatedArtifactIds.filter((id) => id !== deletedId)
+        : taskState.generatedArtifactIds,
+      observations: [
+        ...taskState.observations,
+        {
+          stepSequence: usage.stepsExecuted + 1,
+          actionName: decided.protected_action,
+          status:
+            decided.status === "rejected"
+              ? ("skipped" as const)
+              : executionResult?.executed
+                ? ("completed" as const)
+                : ("failed" as const),
+          summary: obsSummary,
+        },
+      ].slice(-MAX_STORED_OBSERVATIONS),
+    };
+
+    const updatedRun =
+      currentRun.status === "awaiting_approval"
+        ? await resumeRunFromApprovalForOwner(this.client, {
+            runId: decided.run_id,
+            ownerId: params.ownerId,
+            nextStatus: "running",
+            nextStage: "evaluating",
+            events: [
+              buildRunEvent(
+                "checkpoint_saved",
+                `Updated run checkpoint after approval decision (${decided.status}).`
+              ),
+            ],
+            checkpoint: {
+              completed_step_index: usage.stepsExecuted,
+              harness_config: currentRun.harness_config,
+              task_state: nextTaskState as unknown as Record<string, unknown>,
+            },
+          })
+        : currentRun;
+
+    return {
+      approval: executionResult?.approval ?? decided,
+      executionResult,
+      run: updatedRun,
+    };
+  }
+
+  async executeApprovedAction(params: {
+    ownerId: string;
+    approvalId: string;
+    expectedActionHash?: string;
+    targetArtifactId?: string;
+  }): Promise<ProtectedActionExecutionResult> {
+    return this.approvalEngine.executeApprovedAction({
+      client: this.client,
+      artifactStorage: this.artifactStorage,
+      ...params,
+    });
   }
 
   async submitUserInput(
@@ -1547,24 +1695,30 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
         };
       }
 
-      // 6B. Handle finish (proposed completion -> Completion Gate)
+      // 6B. Handle finish (proposed completion -> Evidence-Based Verification & Completion Gate)
       if (decision.type === "finish") {
-        const completion = evaluateBasicCompletion({
+        const verification = await evaluateCompletionWithVerification({
+          ownerId: context.ownerId,
+          runId,
           definition,
           taskState: workingTaskState,
-          artifacts: existingArtifacts,
           steps: committedSteps,
+          evidence: evidenceRecords,
+          artifacts: existingArtifacts,
+          artifactStorage: this.artifactStorage,
         });
 
+        events.push(...verification.events);
+        const reportRecord = verification.report as unknown as Record<string, unknown>;
         const cfgCommit = buildConfigCommitFields(activeConfig, run.harness_config);
 
-        if (completion.passed) {
+        if (verification.passed) {
           events.push(
             buildRunEvent("run_completed", decision.summary, {
-              verifiedCriteria: completion.verifiedCriteria,
-              unverifiedCriteria: completion.unverifiedCriteria,
+              verificationStatus: verification.report.status,
+              counts: verification.report.counts,
             }),
-            buildRunEvent("checkpoint_saved", "Final completed checkpoint saved.")
+            buildRunEvent("checkpoint_saved", "Final verified completed checkpoint saved.")
           );
           const res = await commitRunAdvanceForOwner(this.client, {
             runId,
@@ -1580,11 +1734,13 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
             events,
             harnessConfig: cfgCommit.harnessConfig,
             harnessConfigVersion: cfgCommit.harnessConfigVersion,
+            verificationReport: reportRecord,
             checkpoint: {
               completed_step_index: usage.stepsExecuted,
               harness_config: cfgCommit.checkpointHarnessConfig,
               task_state: {
                 ...workingTaskState,
+                latestVerificationReport: reportRecord,
                 lastCompletionRejectionReason: null,
                 consecutiveCompletionRejections: 0,
               } as unknown as Record<string, unknown>,
@@ -1599,17 +1755,20 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
           };
         }
 
-        // False or premature completion claim rejected -> record and continue within budget.
+        // False or premature completion claim rejected -> record verification report and continue within budget.
         usage = {
           ...usage,
           stepsExecuted: usage.stepsExecuted + 1,
         };
-        const rejectionReason = completion.reasons.join(" ");
+        const rejectionReason = verification.reasons.join(" ");
         const nextRejectionCount =
           (workingTaskState.consecutiveCompletionRejections ?? 0) + 1;
         let nextTaskState: RunTaskState = {
           ...workingTaskState,
-          lastCompletionRejectionReason: rejectionReason,
+          latestVerificationReport: reportRecord,
+          lastCompletionRejectionReason: verification.suggestedAdaptationHint
+            ? `${rejectionReason} (${verification.suggestedAdaptationHint})`
+            : rejectionReason,
           consecutiveCompletionRejections: nextRejectionCount,
           consecutiveNoProgressSteps:
             (workingTaskState.consecutiveNoProgressSteps ?? 0) + 1,
@@ -1618,7 +1777,12 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
           buildRunEvent(
             "completion_rejected",
             `Proposed completion rejected: ${rejectionReason}`,
-            { reasons: completion.reasons, consecutiveRejections: nextRejectionCount }
+            {
+              reasons: verification.reasons,
+              consecutiveRejections: nextRejectionCount,
+              verificationStatus: verification.report.status,
+              adaptationHint: verification.suggestedAdaptationHint ?? null,
+            }
           )
         );
 
@@ -1676,6 +1840,7 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
           events,
           harnessConfig: cfgCommit.harnessConfig,
           harnessConfigVersion: cfgCommit.harnessConfigVersion,
+          verificationReport: reportRecord,
           checkpoint: {
             completed_step_index: usage.stepsExecuted,
             harness_config: cfgCommit.checkpointHarnessConfig,
@@ -1871,6 +2036,237 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
             }
           }
         }
+      }
+
+      // 6C-1b. Centralized immutable SafetyKernel enforcement BEFORE ToolGateway or approvals
+      const registeredSet = new Set(registry.listMetadata().map((m) => m.id));
+      const { verdict: safetyVerdict, events: safetyEvents } =
+        this.safetyKernel.validateToolProposal({
+          toolId: resolvedDecision.toolName,
+          argumentsObj: resolvedDecision.arguments,
+          trustedOwnerId: context.ownerId,
+          definition,
+          registeredTools: registeredSet,
+          knownArtifactIds: existingArtifacts.map((a) => a.id),
+        });
+      events.push(...safetyEvents);
+
+      if (!safetyVerdict.allowed && !safetyVerdict.requiresApproval) {
+        usage = { ...usage, stepsExecuted: usage.stepsExecuted + 1 };
+        const blockReason =
+          safetyVerdict.reason ??
+          `Tool "${resolvedDecision.toolName}" blocked by platform SafetyKernel.`;
+        const nextTaskState: RunTaskState = {
+          ...workingTaskState,
+          observations: [
+            ...workingTaskState.observations,
+            {
+              stepSequence: nextStepSeq,
+              actionName: resolvedDecision.toolName,
+              status: "failed" as const,
+              summary: `SafetyKernel blocked "${resolvedDecision.toolName}": ${blockReason}`,
+            },
+          ].slice(-MAX_STORED_OBSERVATIONS),
+        };
+        const cfgCommit = buildConfigCommitFields(activeConfig, run.harness_config);
+        const blockRes = await commitRunAdvanceForOwner(this.client, {
+          runId,
+          ownerId: context.ownerId,
+          leaseToken,
+          nextStatus: "running",
+          nextStage: "evaluating",
+          usageCounters: usage as unknown as Record<string, unknown>,
+          totalSteps: usage.stepsExecuted,
+          totalTokens: usage.totalTokens,
+          totalToolCalls: usage.logicalToolCalls,
+          step: {
+            action_name: resolvedDecision.toolName,
+            action_fingerprint: actionFingerprint,
+            status: "failed",
+            input_payload: resolvedDecision.arguments,
+            output_payload: null,
+            failure_info: {
+              code: safetyVerdict.code ?? "SAFETY_POLICY_VIOLATION",
+              message: blockReason,
+            },
+          },
+          events: [
+            ...events,
+            buildRunEvent(
+              "tool_failed",
+              `Tool "${resolvedDecision.toolName}" failed: ${blockReason}`,
+              {
+                toolName: resolvedDecision.toolName,
+                errorCode: safetyVerdict.code ?? "SAFETY_POLICY_VIOLATION",
+              }
+            ),
+            buildRunEvent("checkpoint_saved", "Saved checkpoint after SafetyKernel policy block."),
+          ],
+          harnessConfig: cfgCommit.harnessConfig,
+          harnessConfigVersion: cfgCommit.harnessConfigVersion,
+          checkpoint: {
+            completed_step_index: usage.stepsExecuted,
+            harness_config: cfgCommit.checkpointHarnessConfig,
+            task_state: nextTaskState as unknown as Record<string, unknown>,
+          },
+        });
+        committed = true;
+        return {
+          run: blockRes.run,
+          outcome: "tool_executed",
+          stepId: blockRes.stepId,
+          message: blockReason,
+        };
+      }
+
+      if (safetyVerdict.requiresApproval) {
+        const approvalReq = await this.approvalEngine.requestProtectedActionApproval({
+          client: this.client,
+          artifactStorage: this.artifactStorage,
+          ownerId: context.ownerId,
+          runId,
+          definition,
+          protectedAction: resolvedDecision.toolName,
+          rawArguments: resolvedDecision.arguments,
+          idempotencySeed: `${nextStepSeq}`,
+          rejectedApprovalHashes: workingTaskState.rejectedApprovalHashes ?? [],
+        });
+        events.push(...approvalReq.events);
+
+        if (!approvalReq.allowedToRequest || !approvalReq.approval) {
+          usage = { ...usage, stepsExecuted: usage.stepsExecuted + 1 };
+          const blockReason =
+            approvalReq.blockReason ??
+            `Protected action "${resolvedDecision.toolName}" cannot request approval.`;
+          const nextTaskState: RunTaskState = {
+            ...workingTaskState,
+            observations: [
+              ...workingTaskState.observations,
+              {
+                stepSequence: nextStepSeq,
+                actionName: resolvedDecision.toolName,
+                status: "skipped" as const,
+                summary: blockReason,
+              },
+            ].slice(-MAX_STORED_OBSERVATIONS),
+          };
+          const cfgCommit = buildConfigCommitFields(activeConfig, run.harness_config);
+          const rejectRes = await commitRunAdvanceForOwner(this.client, {
+            runId,
+            ownerId: context.ownerId,
+            leaseToken,
+            nextStatus: "running",
+            nextStage: "evaluating",
+            usageCounters: usage as unknown as Record<string, unknown>,
+            totalSteps: usage.stepsExecuted,
+            totalTokens: usage.totalTokens,
+            totalToolCalls: usage.logicalToolCalls,
+            step: {
+              action_name: resolvedDecision.toolName,
+              action_fingerprint: actionFingerprint,
+              status: "skipped",
+              input_payload: resolvedDecision.arguments,
+              output_payload: null,
+              failure_info: {
+                code: approvalReq.blockCode ?? "APPROVAL_BLOCKED",
+                message: blockReason,
+              },
+            },
+            events: [
+              ...events,
+              buildRunEvent("checkpoint_saved", "Saved checkpoint after blocked approval request."),
+            ],
+            harnessConfig: cfgCommit.harnessConfig,
+            harnessConfigVersion: cfgCommit.harnessConfigVersion,
+            checkpoint: {
+              completed_step_index: usage.stepsExecuted,
+              harness_config: cfgCommit.checkpointHarnessConfig,
+              task_state: nextTaskState as unknown as Record<string, unknown>,
+            },
+          });
+          committed = true;
+          return {
+            run: rejectRes.run,
+            outcome: "tool_executed",
+            stepId: rejectRes.stepId,
+            message: blockReason,
+          };
+        }
+
+        const app = approvalReq.approval;
+        const nextTaskState: RunTaskState = {
+          ...workingTaskState,
+          pendingApproval: {
+            approvalId: app.id,
+            toolId: app.protected_action,
+            targetResource: app.target_resource,
+            actionHash: app.action_hash,
+            summary: decision.summary,
+            requestedAt: app.created_at,
+          },
+          observations: [
+            ...workingTaskState.observations,
+            {
+              stepSequence: nextStepSeq,
+              actionName: app.protected_action,
+              status: "approval_required" as const,
+              summary: `Protected action "${app.protected_action}" on target ${app.target_resource} requires explicit human approval (approvalId=${app.id}).`,
+            },
+          ].slice(-MAX_STORED_OBSERVATIONS),
+        };
+        events.push(
+          buildRunEvent(
+            "approval_required",
+            `Blocked protected action "${app.protected_action}" awaiting explicit approval (${app.id}).`,
+            {
+              approvalId: app.id,
+              toolName: app.protected_action,
+              targetResource: app.target_resource,
+              actionHash: app.action_hash,
+            }
+          ),
+          buildRunEvent("checkpoint_saved", "Saved awaiting_approval checkpoint.")
+        );
+
+        const cfgCommit = buildConfigCommitFields(activeConfig, run.harness_config);
+        const appCommit = await commitRunAdvanceForOwner(this.client, {
+          runId,
+          ownerId: context.ownerId,
+          leaseToken,
+          nextStatus: "awaiting_approval",
+          nextStage: "evaluating",
+          usageCounters: usage as unknown as Record<string, unknown>,
+          totalSteps: usage.stepsExecuted,
+          totalTokens: usage.totalTokens,
+          totalToolCalls: usage.logicalToolCalls,
+          step: {
+            action_name: app.protected_action,
+            action_fingerprint: actionFingerprint,
+            status: "skipped",
+            input_payload: app.action_payload,
+            output_payload: null,
+            failure_info: {
+              code: "APPROVAL_REQUIRED",
+              message: "Destructive action requires explicit human approval.",
+              approvalId: app.id,
+            },
+          },
+          events,
+          harnessConfig: cfgCommit.harnessConfig,
+          harnessConfigVersion: cfgCommit.harnessConfigVersion,
+          checkpoint: {
+            completed_step_index: usage.stepsExecuted,
+            harness_config: cfgCommit.checkpointHarnessConfig,
+            task_state: nextTaskState as unknown as Record<string, unknown>,
+          },
+        });
+        committed = true;
+        return {
+          run: appCommit.run,
+          outcome: "awaiting_approval",
+          stepId: appCommit.stepId,
+          message: `Protected action requires explicit human approval (approvalId=${app.id}).`,
+        };
       }
 
       // 6C-2. Execution Intelligence Loop Detection guard BEFORE invoking ToolGateway
@@ -2400,6 +2796,21 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
             }
           )
         );
+      }
+
+      if (toolOutcome.observation?.untrustedDataExcerpt) {
+        const injectionScan = this.safetyKernel.inspectExternalUntrustedContent(
+          toolOutcome.observation.untrustedDataExcerpt
+        );
+        if (injectionScan.injectionSignalsDetected) {
+          events.push(
+            buildPolicyViolationBlockedEvent({
+              policyCode: "UNTRUSTED_EXTERNAL_DIRECTIVE_DETECTED",
+              toolName: resolvedDecision.toolName,
+              reason: `External source contained prompt-injection directives (${injectionScan.matchedSignals.length}); content isolated strictly as untrusted data.`,
+            })
+          );
+        }
       }
 
       if (toolOutcome.evidenceRows.length > 0) {

@@ -15,7 +15,10 @@ export type VerificationMethod = z.infer<typeof verificationMethodSchema>;
 export const VERIFICATION_STATUSES = [
   "unverified",
   "verified",
+  "partially_verified",
   "contradicted",
+  "unknown",
+  "requires_review",
   "stale",
   "failed",
 ] as const;

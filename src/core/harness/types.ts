@@ -108,8 +108,10 @@ export interface PendingUserQuestion {
 }
 
 export interface PendingApprovalRequest {
+  approvalId?: string;
   toolId: string;
   targetResource: string;
+  actionHash?: string;
   summary: string;
   requestedAt: string;
 }
@@ -159,6 +161,8 @@ export interface RunTaskState {
   replanCount?: number;
   pendingReplan?: PendingReplanRequest | null;
   adaptationHistory?: AdaptationHistoryEntry[];
+  rejectedApprovalHashes?: string[];
+  latestVerificationReport?: Record<string, unknown> | null;
 }
 
 export interface StartRunInput {

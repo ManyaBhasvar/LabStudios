@@ -103,7 +103,7 @@ export interface OperationJournalRecord {
   run_id: string;
   step_sequence: number;
   operation_key: string;
-  operation_type: "planning" | "model_decision" | "tool_execution" | "replanning";
+  operation_type: "planning" | "model_decision" | "tool_execution" | "replanning" | "approval_execution";
   tool_name: string | null;
   action_fingerprint: string;
   idempotency_key: string | null;

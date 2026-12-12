@@ -331,4 +331,119 @@ export class PrivateArtifactStorageService implements ArtifactStorageAdapter {
       bytes: new Uint8Array(arrayBuffer),
     };
   }
+
+  /**
+   * Checks whether an artifact's backing storage object exists without mutating state.
+   */
+  async verifyStorageObjectExists(
+    ownerId: string,
+    storageReference: string
+  ): Promise<boolean> {
+    assertValidOwnerId(ownerId);
+    if (!storageReference.startsWith(`owners/${ownerId}/`)) {
+      return false;
+    }
+    const { data, error } = await this.client.storage
+      .from(PRIVATE_ARTIFACTS_BUCKET)
+      .download(storageReference);
+    return !error && Boolean(data);
+  }
+
+  /**
+   * Executes approved deletion against private Storage and marks metadata `deleted`.
+   * Database status updates and Storage deletion are separate operations; never claims
+   * distributed transaction atomicity. Caller holds an atomic approval claim + journal row.
+   */
+  async deleteApprovedArtifact(params: {
+    ownerId: string;
+    runId: string;
+    artifactId: string;
+  }): Promise<{
+    deletedFromStorage: boolean;
+    deletedMetadata: boolean;
+    artifact: ArtifactRecord;
+    errorMessage?: string;
+  }> {
+    const validOwnerId = assertValidOwnerId(params.ownerId);
+    const { data: record, error: lookupError } = await this.client
+      .from("artifacts")
+      .select("*")
+      .eq("id", params.artifactId)
+      .maybeSingle();
+
+    if (lookupError) {
+      throw sanitizeDatabaseError(lookupError);
+    }
+
+    const artifact = assertRecordOwnership(
+      record as ArtifactRecord | null,
+      validOwnerId
+    );
+
+    if (artifact.run_id !== params.runId) {
+      throw new ToolError({
+        code: "PERMISSION_DENIED",
+        message: "Target artifact does not belong to the specified authorized run.",
+        retryable: false,
+        toolId: "delete_artifact",
+        invocationId: params.artifactId,
+        httpStatus: 403,
+      });
+    }
+
+    if (!artifact.storage_reference.startsWith(`owners/${validOwnerId}/runs/${params.runId}/`)) {
+      throw new ToolError({
+        code: "PERMISSION_DENIED",
+        message: "Artifact storage reference failed ownership path validation.",
+        retryable: false,
+        toolId: "delete_artifact",
+        invocationId: params.artifactId,
+        httpStatus: 403,
+      });
+    }
+
+    if (artifact.status === "deleted") {
+      return {
+        deletedFromStorage: true,
+        deletedMetadata: true,
+        artifact,
+      };
+    }
+
+    const { error: removeError } = await this.client.storage
+      .from(PRIVATE_ARTIFACTS_BUCKET)
+      .remove([artifact.storage_reference]);
+
+    if (removeError) {
+      return {
+        deletedFromStorage: false,
+        deletedMetadata: false,
+        artifact,
+        errorMessage: removeError.message,
+      };
+    }
+
+    const { data: updated, error: updateError } = await this.client
+      .from("artifacts")
+      .update({ status: "deleted" })
+      .eq("id", artifact.id)
+      .eq("owner_id", validOwnerId)
+      .select("*")
+      .single();
+
+    if (updateError) {
+      return {
+        deletedFromStorage: true,
+        deletedMetadata: false,
+        artifact,
+        errorMessage: updateError.message,
+      };
+    }
+
+    return {
+      deletedFromStorage: true,
+      deletedMetadata: true,
+      artifact: assertRecordOwnership(updated as ArtifactRecord, validOwnerId),
+    };
+  }
 }

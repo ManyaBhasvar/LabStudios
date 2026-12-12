@@ -15,6 +15,7 @@ import type {
 } from "@/providers/types";
 import { createDefaultToolGateway } from "@/tools/index";
 import type { AgentRecord } from "@/types/agent";
+import type { ApprovalRecord } from "@/types/approval";
 import type { ArtifactRecord } from "@/types/artifact";
 import type { EvidenceRecord } from "@/types/evidence";
 import type {
@@ -36,6 +37,7 @@ class InMemorySupabaseStore {
   checkpoints: CheckpointRecord[] = [];
   evidence: EvidenceRecord[] = [];
   artifacts: ArtifactRecord[] = [];
+  approvals: ApprovalRecord[] = [];
   operation_journal: Array<Record<string, unknown>> = [];
   resource_usage_windows: Array<Record<string, unknown>> = [];
   storage = new Map<string, Uint8Array>();
@@ -705,6 +707,224 @@ function buildFakeSupabaseClient(store: InMemorySupabaseStore): SupabaseClient {
           return { data: { ...op }, error: null };
         }
 
+        if (fnName === "create_or_get_pending_approval") {
+          const nowIso = new Date().toISOString();
+          for (const a of store.approvals) {
+            if (
+              a.run_id === args.p_run_id &&
+              a.owner_id === args.p_owner_id &&
+              a.status === "pending" &&
+              new Date(a.expires_at).getTime() <= Date.now()
+            ) {
+              a.status = "expired";
+            }
+          }
+          const existing = store.approvals.find(
+            (a) =>
+              a.run_id === args.p_run_id &&
+              a.owner_id === args.p_owner_id &&
+              (a.idempotency_key === args.p_idempotency_key ||
+                (a.action_hash === args.p_action_hash && a.status === "pending"))
+          );
+          if (existing) {
+            return { data: { created: false, approval: { ...existing } }, error: null };
+          }
+          const ttlSec = Math.max(60, Math.min(Number(args.p_ttl_seconds ?? 900), 86400));
+          const created: ApprovalRecord = {
+            id: crypto.randomUUID(),
+            owner_id: String(args.p_owner_id),
+            run_id: String(args.p_run_id),
+            protected_action: String(args.p_protected_action),
+            target_resource: String(args.p_target_resource),
+            action_payload: (args.p_action_payload as Record<string, unknown>) ?? {},
+            action_hash: String(args.p_action_hash),
+            status: "pending",
+            expires_at: new Date(Date.now() + ttlSec * 1000).toISOString(),
+            decided_at: null,
+            consumed_at: null,
+            idempotency_key: String(args.p_idempotency_key),
+            operation_id: null,
+            decision_reason: null,
+            execution_status: "not_started",
+            execution_error: null,
+            created_at: nowIso,
+          };
+          store.approvals.push(created);
+          store.run_events.push({
+            id: crypto.randomUUID(),
+            run_id: String(args.p_run_id),
+            event_sequence: store.run_events.filter((e) => e.run_id === args.p_run_id).length + 1,
+            event_type: "approval_requested",
+            message: `Human approval requested for ${created.protected_action}.`,
+            metadata: { approvalId: created.id, actionHash: created.action_hash },
+            created_at: nowIso,
+          });
+          return { data: { created: true, approval: { ...created } }, error: null };
+        }
+
+        if (fnName === "decide_approval_atomic") {
+          const app = store.approvals.find(
+            (a) => a.id === args.p_approval_id && a.owner_id === args.p_owner_id
+          );
+          if (!app) return { data: null, error: { message: "APPROVAL_NOT_FOUND" } };
+          if (app.action_hash !== args.p_expected_action_hash) {
+            return { data: null, error: { message: "ACTION_HASH_MISMATCH" } };
+          }
+          if (app.status === "pending" && new Date(app.expires_at).getTime() <= Date.now()) {
+            app.status = "expired";
+            return { data: null, error: { message: "APPROVAL_EXPIRED" } };
+          }
+          if (app.status !== "pending") {
+            return { data: null, error: { message: `APPROVAL_NOT_PENDING:${app.status}` } };
+          }
+          app.status = String(args.p_decision) as ApprovalRecord["status"];
+          app.decided_at = new Date().toISOString();
+          app.decision_reason = args.p_reason ? String(args.p_reason) : null;
+          store.run_events.push({
+            id: crypto.randomUUID(),
+            run_id: app.run_id,
+            event_sequence: store.run_events.filter((e) => e.run_id === app.run_id).length + 1,
+            event_type: app.status === "approved" ? "approval_granted" : "approval_rejected",
+            message: `Approval ${app.status}`,
+            metadata: { approvalId: app.id, actionHash: app.action_hash },
+            created_at: new Date().toISOString(),
+          });
+          return { data: { ...app }, error: null };
+        }
+
+        if (fnName === "claim_approved_action_atomic") {
+          const app = store.approvals.find(
+            (a) => a.id === args.p_approval_id && a.owner_id === args.p_owner_id
+          );
+          if (!app) return { data: null, error: { message: "APPROVAL_NOT_FOUND" } };
+          if (app.status === "consumed" || app.consumed_at) {
+            return { data: null, error: { message: "APPROVAL_ALREADY_CONSUMED" } };
+          }
+          if (["started", "succeeded", "outcome_unknown"].includes(app.execution_status)) {
+            return { data: null, error: { message: `APPROVAL_EXECUTION_CONFLICT:${app.execution_status}` } };
+          }
+          if (app.status !== "approved") {
+            return { data: null, error: { message: `APPROVAL_NOT_APPROVED:${app.status}` } };
+          }
+          if (new Date(app.expires_at).getTime() <= Date.now()) {
+            app.status = "expired";
+            return { data: null, error: { message: "APPROVAL_EXPIRED" } };
+          }
+          if (
+            app.action_hash !== args.p_expected_action_hash ||
+            app.target_resource !== args.p_expected_target
+          ) {
+            return { data: null, error: { message: "ACTION_BINDING_MISMATCH" } };
+          }
+          const nowIso = new Date().toISOString();
+          const op = {
+            id: crypto.randomUUID(),
+            owner_id: app.owner_id,
+            run_id: app.run_id,
+            step_sequence: store.run_steps.filter((s) => s.run_id === app.run_id).length + 1,
+            operation_key: String(args.p_operation_key),
+            operation_type: "approval_execution",
+            tool_name: app.protected_action,
+            action_fingerprint: app.action_hash,
+            idempotency_key: app.idempotency_key,
+            status: "started",
+            reserved_model_attempts: 0,
+            reserved_tool_attempts: 0,
+            reserved_searches: 0,
+            reserved_webpage_reads: 0,
+            artifact_id: app.target_resource,
+            evidence_count: 0,
+            failure_info: null,
+            metadata: { approvalId: app.id, destructive: true },
+            started_at: nowIso,
+            completed_at: null,
+            created_at: nowIso,
+            updated_at: nowIso,
+          };
+          store.operation_journal.push(op);
+          app.status = "consumed";
+          app.consumed_at = nowIso;
+          app.execution_status = "started";
+          app.operation_id = op.id;
+          store.run_events.push({
+            id: crypto.randomUUID(),
+            run_id: app.run_id,
+            event_sequence: store.run_events.filter((e) => e.run_id === app.run_id).length + 1,
+            event_type: "protected_action_started",
+            message: `Started ${app.protected_action}`,
+            metadata: { approvalId: app.id, operationId: op.id },
+            created_at: nowIso,
+          });
+          return { data: { approval: { ...app }, operation: { ...op } }, error: null };
+        }
+
+        if (fnName === "finalize_approved_action") {
+          const app = store.approvals.find(
+            (a) => a.id === args.p_approval_id && a.owner_id === args.p_owner_id
+          );
+          if (!app) return { data: null, error: { message: "APPROVAL_NOT_FOUND" } };
+          if (args.p_artifact_deleted && args.p_artifact_id) {
+            const art = store.artifacts.find(
+              (x) => x.id === args.p_artifact_id && x.owner_id === args.p_owner_id
+            );
+            if (art) art.status = "deleted";
+          }
+          const op = store.operation_journal.find((o) => o.id === args.p_operation_id);
+          if (op) {
+            op.status = String(args.p_exec_status);
+            op.failure_info = args.p_error ?? null;
+          }
+          app.execution_status = String(args.p_exec_status) as ApprovalRecord["execution_status"];
+          app.execution_error = (args.p_error as Record<string, unknown> | null) ?? null;
+          store.run_events.push({
+            id: crypto.randomUUID(),
+            run_id: app.run_id,
+            event_sequence: store.run_events.filter((e) => e.run_id === app.run_id).length + 1,
+            event_type: app.execution_status === "succeeded" ? "protected_action_completed" : "protected_action_failed",
+            message: `Finalized ${app.protected_action}: ${app.execution_status}`,
+            metadata: { approvalId: app.id, operationId: args.p_operation_id },
+            created_at: new Date().toISOString(),
+          });
+          return { data: { ...app }, error: null };
+        }
+
+        if (fnName === "resume_run_from_approval") {
+          const run = store.runs.find(
+            (r) => r.id === args.p_run_id && r.owner_id === args.p_owner_id
+          );
+          if (!run) return { data: null, error: { code: "P0002", message: "Run not found" } };
+          if (run.status === "awaiting_approval") {
+            const cp = args.p_checkpoint as Record<string, unknown> | null;
+            if (cp) {
+              store.checkpoints.push({
+                id: crypto.randomUUID(),
+                run_id: run.id,
+                checkpoint_sequence: store.checkpoints.filter((c) => c.run_id === run.id).length + 1,
+                completed_step_index: Number(cp.completed_step_index ?? run.total_steps),
+                execution_state: (args.p_next_status as RunStatus) ?? "running",
+                harness_config: (cp.harness_config as Record<string, unknown>) ?? run.harness_config,
+                task_state: (cp.task_state as Record<string, unknown>) ?? {},
+                created_at: new Date().toISOString(),
+              });
+            }
+            for (const evt of (args.p_events as Array<Record<string, unknown>>) ?? []) {
+              store.run_events.push({
+                id: crypto.randomUUID(),
+                run_id: run.id,
+                event_sequence: store.run_events.filter((e) => e.run_id === run.id).length + 1,
+                event_type: String(evt.event_type),
+                message: String(evt.message ?? ""),
+                metadata: (evt.metadata as Record<string, unknown>) ?? {},
+                created_at: new Date().toISOString(),
+              });
+            }
+            run.status = (args.p_next_status as RunStatus) ?? "running";
+            run.current_stage = String(args.p_next_stage ?? "evaluating");
+            run.updated_at = new Date().toISOString();
+          }
+          return { data: { ...run }, error: null };
+        }
+
         throw new Error(`Unexpected RPC ${fnName}`);
       },
     };
@@ -1107,6 +1327,20 @@ describe("CoreAgentOrchestrator", () => {
       ownerId: OWNER_A,
       agentId: agent.id,
       userRequest: "Delete the old artifact.",
+    });
+    const targetPath = `owners/${OWNER_A}/runs/${run.id}/seed-old.md`;
+    store.storage.set(targetPath, new TextEncoder().encode("# Old Report\nContent"));
+    store.artifacts.push({
+      id: "33333333-3333-4333-8333-333333333333",
+      owner_id: OWNER_A,
+      run_id: run.id,
+      file_name: "old.md",
+      file_format: "md",
+      mime_type: "text/markdown",
+      storage_reference: targetPath,
+      file_size: 20,
+      status: "ready",
+      created_at: new Date().toISOString(),
     });
     await orchestrator.advanceRun(run.id, { ownerId: OWNER_A }); // plan
 

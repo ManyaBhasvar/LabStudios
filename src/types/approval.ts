@@ -11,6 +11,17 @@ export const APPROVAL_STATUSES = [
 export const approvalStatusSchema = z.enum(APPROVAL_STATUSES);
 export type ApprovalStatus = z.infer<typeof approvalStatusSchema>;
 
+export const APPROVAL_EXECUTION_STATUSES = [
+  "not_started",
+  "started",
+  "succeeded",
+  "failed",
+  "outcome_unknown",
+] as const;
+
+export const approvalExecutionStatusSchema = z.enum(APPROVAL_EXECUTION_STATUSES);
+export type ApprovalExecutionStatus = z.infer<typeof approvalExecutionStatusSchema>;
+
 export interface ApprovalRecord {
   id: string;
   owner_id: string;
@@ -24,17 +35,9 @@ export interface ApprovalRecord {
   decided_at: string | null;
   consumed_at: string | null;
   idempotency_key: string;
+  operation_id: string | null;
+  decision_reason: string | null;
+  execution_status: ApprovalExecutionStatus;
+  execution_error: Record<string, unknown> | null;
   created_at: string;
 }
-
-export const createApprovalInputSchema = z.object({
-  run_id: z.string().uuid(),
-  protected_action: z.string().trim().min(1),
-  target_resource: z.string().trim().min(1),
-  action_payload: z.record(z.string(), z.unknown()).default({}),
-  action_hash: z.string().trim().min(1),
-  expires_at: z.string().datetime(),
-  idempotency_key: z.string().trim().min(1),
-});
-
-export type CreateApprovalInput = z.input<typeof createApprovalInputSchema>;

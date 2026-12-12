@@ -1,4 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { ProtectedActionExecutor } from "@/core/approvals/executor";
+import { getApprovalForOwner } from "@/lib/database/approvals";
 import type { PrivateArtifactStorageService } from "@/lib/artifacts/storage";
 import type { OperationJournalRecord } from "@/lib/database/usage";
 import { markOperationJournalOutcome } from "@/core/recovery/operation-journal";
@@ -128,11 +130,63 @@ export async function reconcileInterruptedOperations(params: {
       continue;
     }
 
-    // 3. Scenario E — Destructive / protected operation interrupted -> never blindly replay
+    // 3. Scenario E — Destructive / protected operation interrupted -> reconcile safely, never blindly replay
     if (
+      op.operation_type === "approval_execution" ||
       op.tool_name === "delete_artifact" ||
       Boolean(op.metadata?.destructive)
     ) {
+      const approvalId =
+        typeof op.metadata?.approvalId === "string" ? op.metadata.approvalId : null;
+
+      if (op.operation_type === "approval_execution" && approvalId) {
+        const approval = await getApprovalForOwner(client, ownerId, approvalId);
+        if (approval) {
+          const executor = new ProtectedActionExecutor();
+          const rec = await executor.reconcileInterruptedApprovalOperation({
+            client,
+            artifactStorage,
+            ownerId,
+            approval,
+            journalOp: op,
+          });
+          if (rec.reconciledStatus === "succeeded") {
+            nextTaskState = {
+              ...nextTaskState,
+              pendingApproval: null,
+              generatedArtifactIds: nextTaskState.generatedArtifactIds.filter(
+                (id) => id !== approval.target_resource
+              ),
+              observations: [
+                ...nextTaskState.observations,
+                {
+                  stepSequence: op.step_sequence,
+                  actionName: "delete_artifact",
+                  status: "completed" as const,
+                  summary: `Reconciled completed approved deletion for artifact ${approval.target_resource}.`,
+                },
+              ].slice(-20),
+            };
+            events.push(
+              buildOperationReconciledEvent({
+                operationKey: op.operation_key,
+                outcome: "succeeded",
+                strategy: "restore_committed_state",
+                reason: `Reconciled approved deletion for ${approval.target_resource} after verifying storage removal.`,
+              })
+            );
+            summaries.push({
+              operationId: op.id,
+              operationKey: op.operation_key,
+              outcome: "succeeded",
+              reusedArtifactId: null,
+              requiresUserReview: false,
+            });
+            continue;
+          }
+        }
+      }
+
       requiresApprovalReview = true;
       await markOperationJournalOutcome(client, {
         operationId: op.id,
