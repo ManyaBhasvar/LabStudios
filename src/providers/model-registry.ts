@@ -114,8 +114,8 @@ export class ModelRegistry {
       schemaName: "model_capability_probe",
       temperature: 0,
       maxOutputTokens: 64,
-      timeoutMs: 15_000,
-      retryPolicy: { maxRetries: 0, retryOnInvalidOutput: false },
+      timeoutMs: 20_000,
+      retryPolicy: { maxRetries: 1, retryOnInvalidOutput: false },
     });
 
     const verifiedDescriptor: AIModelDescriptor = {

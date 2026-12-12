@@ -114,7 +114,7 @@ GEMINI_MODEL_ID=gemini-3.8-flash
 
 - **Checkpoint 01 (Completed):** Project foundation, modular structure, dark theme, landing page, unit/E2E smoke tests, GitHub repository.
 - **Checkpoint 02 (Completed):** Node `24.x` config, Zod env separation, 8-table Supabase schema & migrations (`vtmquogjvkiiobtzoijc`), HMAC-signed demo sessions, `GET /api/health`, `GET /api/session`, integration tests, and live Vercel deployment (`https://dynamic-agent-studio.vercel.app`).
-- **Checkpoint 03 (Partially Completed — Blocked on Live Gemini Credentials):** `@google/genai` `3.9.0` installed, provider-independent AI Gateway, Gemini adapter, model registry, Zod structured output, future decision contract, error/timeout/retry/cancellation handling, and 18 new mocked unit tests all passing. Live Gemini integration verification (`npm run test:integration:gemini`) awaits `GEMINI_API_KEY` and `GEMINI_MODEL_ID` in `.env.local` and Vercel.
+- **Checkpoint 03 (Completed):** `@google/genai` `3.9.0` installed, provider-independent AI Gateway, Gemini adapter, model registry, Zod structured output, future decision contract, error/timeout/retry/cancellation handling, 18 mocked unit tests, and live Gemini integration verification (`npm run test:integration:gemini` passing on `gemini-3.5-flash-lite`; `GEMINI_API_KEY` and `GEMINI_MODEL_ID` configured in `.env.local` and Vercel).
 - **Not Yet Implemented:** Tavily search/extract, Tool Registry execution, Dynamic AI Harness engines, Agent Studio UI, Scholarship Discovery Agent, ExcelJS export.
 
 See [docs/BUILD_STATUS.md](docs/BUILD_STATUS.md) for detailed checkpoint verification records.
