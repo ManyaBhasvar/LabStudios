@@ -148,6 +148,15 @@ function normalizeJsonSchemaNode(node: unknown): unknown {
       continue;
     }
 
+    // Omit large array bounds (> 5) from Gemini's FSM responseJsonSchema to prevent
+    // "too many states for serving" 400 errors; Zod still enforces exact bounds locally.
+    if (key === "maxItems" && typeof value === "number" && value > 5) {
+      continue;
+    }
+    if (key === "minItems" && typeof value === "number" && value > 5) {
+      continue;
+    }
+
     if (key === "properties" && typeof value === "object" && value !== null) {
       const normalizedProps: Record<string, unknown> = {};
       for (const [propKey, propSchema] of Object.entries(
@@ -194,11 +203,15 @@ function normalizeJsonSchemaNode(node: unknown): unknown {
 export function zodSchemaToProviderJsonSchema(
   schema: z.ZodType,
   provider: AIProviderId = "gemini",
-  requestId: string = "schema-conversion"
+  requestId: string = "schema-conversion",
+  options?: { io?: "input" | "output" }
 ): Record<string, unknown> {
   let rawJsonSchema: unknown;
   try {
-    rawJsonSchema = z.toJSONSchema(schema, { unrepresentable: "throw" });
+    rawJsonSchema = z.toJSONSchema(schema, {
+      unrepresentable: "throw",
+      ...(options?.io ? { io: options.io } : {}),
+    });
   } catch (error) {
     const message =
       error instanceof Error

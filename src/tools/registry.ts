@@ -64,7 +64,8 @@ export class ToolRegistry {
         inputJsonSchema: zodSchemaToProviderJsonSchema(
           tool.inputSchema,
           "gemini",
-          `tool-schema-${tool.id}`
+          `tool-schema-${tool.id}`,
+          { io: "input" }
         ),
       });
     }

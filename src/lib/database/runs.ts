@@ -14,6 +14,7 @@ import {
   type CreateRunStepInput,
   type RunEventRecord,
   type RunRecord,
+  type RunStatus,
   type RunStepRecord,
   createCheckpointInputSchema,
   createRunEventInputSchema,
@@ -97,6 +98,25 @@ export async function getRunForOwner(
   return data as RunRecord | null;
 }
 
+export async function listRunsForOwner(
+  client: SupabaseClient,
+  ownerId: string
+): Promise<RunRecord[]> {
+  const validOwnerId = assertValidOwnerId(ownerId);
+
+  const { data, error } = await client
+    .from("runs")
+    .select("*")
+    .eq("owner_id", validOwnerId)
+    .order("created_at", { ascending: false });
+
+  if (error) {
+    throw sanitizeDatabaseError(error);
+  }
+
+  return (data ?? []) as RunRecord[];
+}
+
 export async function appendRunStepForOwner(
   client: SupabaseClient,
   ownerId: string,
@@ -170,4 +190,181 @@ export async function appendCheckpointForOwner(
   }
 
   return data as CheckpointRecord;
+}
+
+export interface LeaseAcquisitionResult {
+  acquired: boolean;
+  conflictReason: "RUN_NOT_FOUND" | "RUN_NOT_ADVANCEABLE" | "LEASE_ACTIVE" | null;
+  run: RunRecord | null;
+}
+
+export async function acquireRunLeaseForOwner(
+  client: SupabaseClient,
+  ownerId: string,
+  runId: string,
+  leaseToken: string,
+  leaseTtlSeconds: number = 60
+): Promise<LeaseAcquisitionResult> {
+  const validOwnerId = assertValidOwnerId(ownerId);
+
+  const { data, error } = await client.rpc("acquire_run_lease", {
+    p_run_id: runId,
+    p_owner_id: validOwnerId,
+    p_lease_token: leaseToken,
+    p_lease_ttl_seconds: leaseTtlSeconds,
+  });
+
+  if (error) {
+    throw sanitizeDatabaseError(error);
+  }
+
+  const payload = data as {
+    acquired: boolean;
+    conflict_reason:
+      | "RUN_NOT_FOUND"
+      | "RUN_NOT_ADVANCEABLE"
+      | "LEASE_ACTIVE"
+      | null;
+    run: RunRecord | null;
+  };
+
+  if (payload.run) {
+    assertRecordOwnership(payload.run, validOwnerId);
+  }
+
+  return {
+    acquired: payload.acquired,
+    conflictReason: payload.conflict_reason,
+    run: payload.run,
+  };
+}
+
+export async function releaseRunLeaseForOwner(
+  client: SupabaseClient,
+  ownerId: string,
+  runId: string,
+  leaseToken: string
+): Promise<boolean> {
+  const validOwnerId = assertValidOwnerId(ownerId);
+
+  const { data, error } = await client.rpc("release_run_lease", {
+    p_run_id: runId,
+    p_owner_id: validOwnerId,
+    p_lease_token: leaseToken,
+  });
+
+  if (error) {
+    throw sanitizeDatabaseError(error);
+  }
+
+  return Boolean(data);
+}
+
+export interface CommitRunAdvancePayload {
+  runId: string;
+  ownerId: string;
+  leaseToken: string;
+  nextStatus: RunStatus;
+  nextStage: string;
+  usageCounters?: Record<string, unknown>;
+  totalSteps?: number;
+  totalTokens?: number;
+  totalToolCalls?: number;
+  errorInfo?: Record<string, unknown> | null;
+  markCompleted?: boolean;
+  step?: {
+    action_name: string;
+    action_fingerprint: string;
+    status: "pending" | "running" | "completed" | "failed" | "skipped";
+    input_payload: Record<string, unknown>;
+    output_payload: Record<string, unknown> | null;
+    failure_info: Record<string, unknown> | null;
+    started_at?: string;
+    completed_at?: string;
+  } | null;
+  evidence?: Array<{
+    source_url: string | null;
+    excerpt: string;
+    source_reference: Record<string, unknown>;
+    verification_method: string;
+    verification_status: string;
+    retrieved_at: string;
+    metadata: Record<string, unknown>;
+  }>;
+  events?: Array<{
+    event_type: string;
+    message: string;
+    metadata: Record<string, unknown>;
+  }>;
+  checkpoint?: {
+    completed_step_index: number;
+    harness_config: Record<string, unknown>;
+    task_state: Record<string, unknown>;
+  } | null;
+}
+
+export async function commitRunAdvanceForOwner(
+  client: SupabaseClient,
+  payload: CommitRunAdvancePayload
+): Promise<{ run: RunRecord; stepId: string | null }> {
+  const validOwnerId = assertValidOwnerId(payload.ownerId);
+
+  const { data, error } = await client.rpc("commit_run_advance", {
+    p_run_id: payload.runId,
+    p_owner_id: validOwnerId,
+    p_lease_token: payload.leaseToken,
+    p_next_status: payload.nextStatus,
+    p_next_stage: payload.nextStage,
+    p_usage_counters: payload.usageCounters ?? null,
+    p_total_steps: payload.totalSteps ?? null,
+    p_total_tokens: payload.totalTokens ?? null,
+    p_total_tool_calls: payload.totalToolCalls ?? null,
+    p_error_info: payload.errorInfo ?? null,
+    p_mark_completed: payload.markCompleted ?? false,
+    p_step: payload.step ?? null,
+    p_evidence: payload.evidence ?? [],
+    p_events: payload.events ?? [],
+    p_checkpoint: payload.checkpoint ?? null,
+  });
+
+  if (error) {
+    if (
+      typeof error.message === "string" &&
+      error.message.includes("STALE_OR_INVALID_LEASE")
+    ) {
+      throw new DatabaseError(
+        "CONFLICT",
+        "Run lease is expired or no longer owned by this execution.",
+        409
+      );
+    }
+    throw sanitizeDatabaseError(error);
+  }
+
+  const result = data as { run: RunRecord; step_id: string | null };
+  return {
+    run: assertRecordOwnership(result.run, validOwnerId),
+    stepId: result.step_id,
+  };
+}
+
+export async function requestRunCancellationForOwner(
+  client: SupabaseClient,
+  ownerId: string,
+  runId: string,
+  targetStatus: "stopped" | "paused" = "stopped"
+): Promise<RunRecord> {
+  const validOwnerId = assertValidOwnerId(ownerId);
+
+  const { data, error } = await client.rpc("request_run_cancellation", {
+    p_run_id: runId,
+    p_owner_id: validOwnerId,
+    p_target_status: targetStatus,
+  });
+
+  if (error) {
+    throw sanitizeDatabaseError(error);
+  }
+
+  return assertRecordOwnership(data as RunRecord, validOwnerId);
 }

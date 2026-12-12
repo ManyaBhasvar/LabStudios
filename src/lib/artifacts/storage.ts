@@ -155,6 +155,25 @@ export class PrivateArtifactStorageService implements ArtifactStorageAdapter {
     return data as ArtifactRecord | null;
   }
 
+  async listArtifactsForRun(
+    ownerId: string,
+    runId: string
+  ): Promise<ArtifactRecord[]> {
+    const validOwnerId = assertValidOwnerId(ownerId);
+    const { data, error } = await this.client
+      .from("artifacts")
+      .select("*")
+      .eq("owner_id", validOwnerId)
+      .eq("run_id", runId)
+      .order("created_at", { ascending: true });
+
+    if (error) {
+      throw sanitizeDatabaseError(error);
+    }
+
+    return (data ?? []) as ArtifactRecord[];
+  }
+
   async downloadArtifact(
     ownerId: string,
     artifactId: string

@@ -121,7 +121,7 @@ export function createSpreadsheetGeneratorTool(
     id: "generate_spreadsheet",
     name: "Excel Spreadsheet Generator",
     description:
-      "Generate a multi-sheet XLSX workbook in memory with formula-injection protection and persist it in private artifact storage.",
+      'Generate a multi-sheet XLSX workbook in memory with formula-injection protection and persist it in private artifact storage. Expected arguments shape: {"filename":"report.xlsx","sheets":[{"name":"Sheet1","columns":["ColA","ColB"],"rows":[["valA","valB"]]}]}. Each element of "rows" MUST be a JSON array of cell values matching columns.length (never a string or object).',
     inputSchema: generateSpreadsheetInputSchema,
     outputSchema: generateSpreadsheetOutputSchema,
     riskLevel: "write",

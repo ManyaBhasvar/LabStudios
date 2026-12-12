@@ -14,10 +14,10 @@ Built for **Edvinci AI Hackathon 2026** — **Problem Statement PS-04**: *Build 
 
 ## Core Product Pillars
 
-1. **Dynamic AI Agent Studio** *(Planned UI — Persistence Foundation Ready)*
+1. **Dynamic AI Agent Studio** *(Planned UI — Persistence & Orchestrator Foundation Ready)*
    A no-code interface where users define, customize, persist, and execute specialized AI agents without writing orchestration code.
-2. **Dynamic AI Harness** *(Planned Execution Engine — Gateway, Tools & Storage Ready)*
-   A shared execution engine providing adaptive context management, dynamic tool selection, loop prevention, failure recovery, persistent checkpoints, resource budgeting, safety controls, and evidence-based verification.
+2. **Dynamic AI Harness** *(Core Orchestrator Operational — Advanced Harness Engines Planned)*
+   A shared execution engine providing automatic internal planning, bounded lease-and-advance execution, resource budgeting, checkpointing, and evidence-aware completion verification. Advanced adaptive context management, loop prevention, crash recovery, and compiler stages belong to subsequent checkpoints.
 3. **Scholarship Discovery Agent** *(Planned Flagship Agent)*
    Our flagship end-to-end agent operating on the shared harness to search live scholarship sources, analyze student eligibility, verify findings against real sources, and generate downloadable scholarship spreadsheets.
 
@@ -76,6 +76,16 @@ Generated XLSX and Markdown files are uploaded via `PrivateArtifactStorageServic
 
 ---
 
+## Core Agent Orchestrator (Checkpoint 05)
+
+- **Generic Bounded Execution (`src/core/harness/orchestrator.ts`):** Connects `AIGateway`, `ToolRegistry`/`ToolGateway`, `PrivateArtifactStorageService`, and Supabase PostgreSQL into `CoreAgentOrchestrator` without agent-specific code paths or separate Plan/Build UI modes.
+- **Automatic Internal Planning (`src/core/intelligence/task-analyzer.ts`, `src/core/harness/planner.ts`):** Automatically analyzes objectives and produces a validated structured execution plan persisted as a `plan_created` event and checkpoint before executing tools.
+- **Lease-and-Advance Concurrency (`supabase/migrations/202612120004_run_lease_and_commit_rpcs.sql`):** Uses atomic PostgreSQL RPCs (`acquire_run_lease`, `release_run_lease`, `commit_run_advance`, `request_run_cancellation`) with `SECURITY DEFINER`, `SET search_path = ''`, and `service_role`-only execution grants so each bounded `advanceRun` unit of work runs safely in serverless environments without overlapping workers or stale-lease overwrites.
+- **Immutable Snapshots & State Machine (`src/core/harness/state-machine.ts`):** Freezes `runs.agent_definition_snapshot` at `startRun` and enforces valid state transitions across `pending`, `running`, `paused`, `awaiting_input`, `awaiting_approval`, `completed`, `partially_completed`, `stopped`, and `failed`.
+- **Decision Handling, Completion Gate & Budgets (`src/core/harness/{decision-handler,completion}.ts`, `src/core/resources/basic-budget.ts`):** Handles `call_tool`, `ask_user` (`submitUserInput` resume), and proposed `finish` (verifying required artifacts and resolved tool steps before marking `completed`). Enforces hard deterministic caps (`maxSteps: 25`, `maxSearches: 12`, `maxWebpageReads: 10`, `maxToolExecutionMs: 180_000`, `maxModelCalls: 30`) and keeps `delete_artifact` gated at `awaiting_approval`.
+
+---
+
 ## Environment Setup
 
 ```bash
@@ -109,6 +119,8 @@ Configure in `.env.local` (and Vercel project environment variables; never commi
 | `test:integration:gemini` | `npm run test:integration:gemini` | Run opt-in live Gemini API integration test |
 | `test:integration:tavily` | `npm run test:integration:tavily` | Run opt-in live Tavily Search & Extract test (`TAVILY_API_KEY` required) |
 | `test:integration:artifacts` | `npm run test:integration:artifacts` | Run live Supabase private artifact storage & ExcelJS integration test |
+| `test:integration:orchestrator` | `npm run test:integration:orchestrator` | Run Core Orchestrator PostgreSQL & private Storage integration test (fixture AI/Tavily) |
+| `test:integration:agent-live` | `npm run test:integration:agent-live` | Run opt-in end-to-end live agent execution test (Gemini, Tavily, ExcelJS, Supabase) |
 | `test:e2e` | `npm run test:e2e` | Run Playwright smoke tests (`tests/e2e`) |
 
 ---
@@ -118,8 +130,9 @@ Configure in `.env.local` (and Vercel project environment variables; never commi
 - **Checkpoint 01 (Completed):** Project foundation, modular structure, dark theme, landing page, unit/E2E smoke tests, GitHub repository.
 - **Checkpoint 02 (Completed):** Node `24.x` config, Zod env separation, 8-table Supabase schema & migrations (`vtmquogjvkiiobtzoijc`), HMAC-signed demo sessions, `GET /api/health`, `GET /api/session`, DB integration tests, and live Vercel deployment (`https://dynamic-agent-studio.vercel.app`).
 - **Checkpoint 03 (Completed):** `@google/genai` `3.9.0`, AI Gateway, Gemini adapter, model registry, Zod structured output, `agentDecisionSchema`, resilience/error normalization, and live Gemini verification on `gemini-3.5-flash-lite`.
-- **Checkpoint 04 (Completed):** `exceljs` `4.4.0` installed, private `artifacts` Storage bucket migration applied, `ToolRegistry`, `ToolGateway`, all 6 tools, Tavily fixtures, 14 new tool unit tests (50 total passing), live Supabase private artifact storage integration test passing, and live Tavily Search & Extract integration test (`npm run test:integration:tavily`) passing (`TAVILY_API_KEY` configured in `.env.local` and Vercel).
-- **Not Yet Implemented:** Agent Orchestrator loop, Dynamic Harness compiler/engine, Scholarship Discovery Agent workflow, Agent Studio UI, workspace/inspector UI, full approval lifecycle.
+- **Checkpoint 04 (Completed):** `exceljs` `4.4.0` installed, private `artifacts` Storage bucket migration applied, `ToolRegistry`, `ToolGateway`, all 6 tools, Tavily fixtures, mocked tool unit tests, live Supabase private artifact storage integration test passing, and live Tavily Search & Extract integration test (`npm run test:integration:tavily`) passing (`TAVILY_API_KEY` configured in `.env.local` and Vercel).
+- **Checkpoint 05 (Completed):** `CoreAgentOrchestrator`, PostgreSQL RPC lease/commit migration (`202612120004`), task analysis and automatic planning, state machine, deterministic budget guard, completion gate, database persistence modules, orchestrator unit/integration tests, and verified end-to-end live agent run (`npm run test:integration:agent-live`).
+- **Not Yet Implemented:** Dynamic Harness advanced engines (adaptive context compression, advanced loop prevention, crash recovery, resource governor, compiler), full approval execution lifecycle, Agent Studio UI, workspace/inspector UI, public agent execution API routes, and Scholarship Discovery Agent workflow.
 
 See [docs/BUILD_STATUS.md](docs/BUILD_STATUS.md) for detailed checkpoint tracking.
 

@@ -142,34 +142,63 @@ export async function executeWithTimeoutAndRetry<T>(
 
       attemptCount += 1;
 
+      const hasRetryReserve = attemptCount <= boundedMaxRetries && remainingMs > 1000;
+      const attemptBudgetMs = hasRetryReserve
+        ? Math.max(500, Math.floor(remainingMs * 0.5))
+        : remainingMs;
+      const attemptController = new AbortController();
+      let attemptTimedOut = false;
+
+      const forwardDeadlineAbort = () => {
+        attemptController.abort();
+      };
+      deadlineController.signal.addEventListener("abort", forwardDeadlineAbort, {
+        once: true,
+      });
+
+      const attemptTimer = hasRetryReserve
+        ? setTimeout(() => {
+            attemptTimedOut = true;
+            attemptController.abort();
+          }, attemptBudgetMs)
+        : null;
+
       try {
         const result = await new Promise<T>((resolve, reject) => {
           const onAttemptAbort = () => {
-            reject(createAbortError(abortReason ?? "cancelled"));
+            reject(
+              createAbortError(
+                attemptTimedOut ? "timeout" : (abortReason ?? "cancelled")
+              )
+            );
           };
 
-          deadlineController.signal.addEventListener("abort", onAttemptAbort, {
+          attemptController.signal.addEventListener("abort", onAttemptAbort, {
             once: true,
           });
 
           operation({
             attempt: attemptCount,
-            remainingMs,
-            signal: deadlineController.signal,
+            remainingMs: attemptBudgetMs,
+            signal: attemptController.signal,
           }).then(
             (value) => {
-              deadlineController.signal.removeEventListener(
+              attemptController.signal.removeEventListener(
                 "abort",
                 onAttemptAbort
               );
-              if (deadlineController.signal.aborted) {
-                reject(createAbortError(abortReason ?? "cancelled"));
+              if (attemptController.signal.aborted) {
+                reject(
+                  createAbortError(
+                    attemptTimedOut ? "timeout" : (abortReason ?? "cancelled")
+                  )
+                );
                 return;
               }
               resolve(value);
             },
             (err) => {
-              deadlineController.signal.removeEventListener(
+              attemptController.signal.removeEventListener(
                 "abort",
                 onAttemptAbort
               );
@@ -188,7 +217,7 @@ export async function executeWithTimeoutAndRetry<T>(
           provider: options.provider,
           requestId: options.requestId,
           cancelled: abortReason === "cancelled",
-          timedOut: abortReason === "timeout",
+          timedOut: abortReason === "timeout" || attemptTimedOut,
         });
 
         const hasRemainingAttempt = attemptCount <= boundedMaxRetries;
@@ -233,6 +262,14 @@ export async function executeWithTimeoutAndRetry<T>(
             timedOut: abortReason === "timeout",
           });
         }
+      } finally {
+        if (attemptTimer) {
+          clearTimeout(attemptTimer);
+        }
+        deadlineController.signal.removeEventListener(
+          "abort",
+          forwardDeadlineAbort
+        );
       }
     }
 
