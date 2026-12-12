@@ -94,10 +94,10 @@ export function FeaturedTemplate({
             Runs on shared Dynamic Harness
           </span>
           <Link
-            href="/templates"
+            href={`/templates/${template.id}`}
             className={buttonVariants({ variant: "default", size: "sm" })}
           >
-            <span>View template</span>
+            <span>Use Template</span>
             <ArrowRight data-icon="inline-end" aria-hidden="true" />
           </Link>
         </CardFooter>

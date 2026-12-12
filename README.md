@@ -14,8 +14,8 @@ Built for **Edvinci AI Hackathon 2026** — **Problem Statement PS-04**: *Build 
 
 ## Core Product Pillars
 
-1. **Dynamic AI Agent Studio** *(Planned UI — Persistence & Orchestrator Foundation Ready)*
-   A no-code interface where users define, customize, persist, and execute specialized AI agents without writing orchestration code.
+1. **Dynamic AI Agent Studio** *(No-Code Agent Studio & Template Setup Ready — Live Run Workspace Deferred to Checkpoint 12)*
+   A no-code interface where users define, customize, persist, and inspect specialized AI agents without writing orchestration code (`/studio/new`, `/studio/[id]`, `/templates/scholarship-discovery`).
 2. **Dynamic AI Harness** *(Adaptive Harness, Crash Recovery & Resource Governor Operational — Approval & Inspector UI Deferred)*
    A shared two-loop execution system (`Decide -> Execute -> Observe` inner loop + `Monitor -> Evaluate -> Reconfigure -> Resume` outer adaptation loop) providing compiled versioned runtime configurations, layered adaptive context management (`C0`–`C6`), execution intelligence & loop prevention, bounded replanning, dynamic capability exposure, trusted runtime skills, persistent checkpoint validation & crash reconciliation (`operation_journal`), and a multi-layer `ResourceGovernor`. Approval workflow UI, scholarship verifier, and Inspector UI belong to subsequent checkpoints.
 3. **Scholarship Discovery Agent** *(Planned Flagship Agent)*
@@ -220,6 +220,7 @@ Configure in `.env.local` (and Vercel project environment variables; never commi
 | `test:integration:agent-live` | `npm run test:integration:agent-live` | Run opt-in end-to-end live agent execution test (Gemini, Tavily, ExcelJS, Supabase) |
 | `test:integration:scholarship` | `npm run test:integration:scholarship` | Run Scholarship Discovery Agent DB & Private Storage integration test (fixture AI/Tavily) |
 | `test:integration:scholarship-live` | `npm run test:integration:scholarship-live` | Run opt-in live Scholarship Discovery Agent execution (`RUN_LIVE_SCHOLARSHIP_TESTS=true`) |
+| `test:integration:agent-studio` | `npm run test:integration:agent-studio` | Run Agent Studio CRUD, owner isolation, optimistic concurrency & snapshot integration test (real Supabase) |
 | `test:evaluation` | `npm run test:evaluation` | Run Basic-vs-Dynamic, Checkpoint 07 recovery, Checkpoint 08 verification/safety & Checkpoint 09 scholarship evaluations (`vitest.evaluation.config.mts`) |
 | `test:e2e` | `npm run test:e2e` | Run Playwright smoke tests (`tests/e2e`) |
 
@@ -237,7 +238,8 @@ Configure in `.env.local` (and Vercel project environment variables; never commi
 - **Checkpoint 08 (Completed):** Evidence Ledger & Verification Engine (`SourceVerifier`, `ClaimVerifier`, `CriteriaEvaluator`, ExcelJS `ArtifactVerifier`, `VerificationReport` persisted in `runs.verification_report`), immutable `SafetyKernel` (enforced in orchestrator + `ToolGateway`), backend `HumanApprovalEngine` & `ProtectedActionExecutor` (`202612120007` & `202612120008` atomic approval RPCs, exact SHA-256 `action_hash` binding, real approved deletion + rejection preservation + replay blocking), `V01`–`V06` & `S01`–`S06` controlled evaluations, real Supabase verification/safety integration test (`npm run test:integration:verification-safety`), and passing live agent regression.
 - **Checkpoint 09 (Completed):** Owner-scoped `scholarship-discovery` template & registry (`src/templates/`), privacy-safe `studentProfileSchema` & clearly labelled Gujarat Class 11 Science synthetic demo profile, deterministic scholarship requirement extractor, injectable-clock deadline verifier, numeric/scale/currency/boolean eligibility matcher, conservative source classifier & evidence-backed workbook verification adapter (`src/core/scholarship/`), `Eligibility Matching` trusted skill, 10 documented synthetic scholarship fixtures, unit/integration/evaluation (`T01`–`T10`) suites, and single verified live Scholarship Discovery Agent run (`npm run test:integration:scholarship-live`).
 - **Checkpoint 10 (Completed):** Reusable Application Shell (`AppShell`, `AppSidebar`, `AppHeader`, `MobileNavigation`, `PageContainer`), server-only owner-scoped workspace read model (`src/lib/dashboard/workspace-data.ts`), Dashboard (`/dashboard`), My Agents read-only view (`/agents`), Template Registry Gallery (`/templates`), semantic OKLCH status & motion tokens (`src/app/globals.css`), Anime.js `5.0.1` scoped entrance transitions with `prefers-reduced-motion`, Impeccable project artifacts (`PRODUCT.md`, `DESIGN.md`, `Context.md`, `Changelog.md`, `.impeccable/config.json`), Playwright multi-viewport & workspace isolation tests, and WCAG AA contrast fixes verified across all views.
-- **Not Yet Implemented:** Agent Studio configuration form, interactive template instantiation, public execution endpoints, Agent Workspace live timeline, Harness Inspector, interactive approvals UI, artifact download interface, and run history page (Checkpoints 11–13).
+- **Checkpoint 11 (Completed):** Functional No-Code Agent Studio (`/studio/new`, `/studio/[id]`), Scholarship Discovery template & privacy-first student profile configurator (`/templates/scholarship-discovery`), owner-scoped agent APIs (`GET`/`POST /api/agents`, `GET`/`PATCH /api/agents/[id]`, `POST /api/templates/scholarship-discovery/instantiate`), privileged field rejection & optimistic concurrency (`updated_at`), template edit protection, connected CTAs on `/dashboard`, `/agents`, and `/templates`, plus unit, Supabase integration (`npm run test:integration:agent-studio`), and Playwright E2E tests.
+- **Not Yet Implemented:** Public run launch/advancement endpoints, Agent Workspace live execution UI, Harness Inspector, interactive approvals UI, artifact download interface, and run history page (Checkpoints 12–13).
 
 ---
 
@@ -261,8 +263,22 @@ See [docs/BUILD_STATUS.md](docs/BUILD_STATUS.md) for detailed checkpoint trackin
 
 ---
 
+## Functional No-Code Agent Studio & Scholarship Template Setup (Checkpoint 11)
+
+- **Secured Owner-Scoped Agent APIs (`src/lib/agents/{configuration-schema,studio-data,agent-service,api-helpers}.ts`, `src/app/api/`):**
+  - `GET` / `POST /api/agents`: Lists owner-scoped agent configurations or validates and creates custom agents strictly under the server-verified signed `das_demo_session` owner ID (`validateRequestOrigin` + no-cache headers + client idempotency marker + rejection of privileged keys such as `ownerId`, `allowDestructiveActions`, `verificationBypass`, `unrestrictedResources`).
+  - `GET` / `PATCH /api/agents/[id]`: Retrieves or edits authorized owner agents with optimistic concurrency checking (`expectedUpdatedAt` returning `409` on stale updates), definition version increments, `scholarship-discovery` template protections (`spreadsheet` output + mandatory tools preserved, `delete_artifact` blocked, existing `studentProfile` preserved cleanly), and strict `404` isolation for cross-session callers.
+  - `POST /api/templates/scholarship-discovery/instantiate`: Validates privacy-safe `studentProfileSchema` inputs (preserving omitted optional academic score/household income as `unknown` / `not_provided` rather than coercing to zero) and creates an isolated template instance in the caller's workspace.
+- **Three-Panel Agent Studio (`src/components/studio/`, `/studio/new`, `/studio/[id]`):**
+  - Responsive three-panel editor combining sticky section navigation (`Identity`, `Instructions`, `Knowledge`, `Model`, `Tools`, `Skills`, `Output`, `Success Criteria`, `Permissions`, `Resources`), structured plain-text/tool/skill/output/criteria forms with explicit output-tool mismatch repair actions, read-only `Permissions` & `HARD_BUDGET_LIMITS` bounds, a live `AgentSummary` derived directly from form state, two-tier client + server validation, and unsaved-changes confirmation (`Dialog` + `beforeunload`).
+- **Scholarship Template Setup (`src/components/templates/`, `/templates/scholarship-discovery`):**
+  - Privacy-first `ScholarshipProfileForm` with non-PII disclosure, explicit `Provided` / `Not provided` toggles for marks and household income, progressive financial disclosure, and a client-side `Load Sample Profile` button (`SAMPLE_DEMO_STUDENT_PROFILE`) before explicit submission.
+
+---
+
 ## AI Assistant & Dependency Disclosure
 
 - Code, migrations, fixtures, tests, and documentation were developed with AI engineering assistance during Edvinci AI Hackathon 2026.
 - Checkpoint 04 added `exceljs` (`4.4.0`) for in-memory XLSX workbook generation and used native server-side `fetch` for Tavily REST APIs.
 - Checkpoint 10 added `animejs` (`^5.0.1`) for scoped, reduced-motion-aware UI transitions alongside shadcn/ui `separator`, `skeleton`, `sheet`, and `tooltip` primitives.
+- Checkpoint 11 added shadcn/ui `base-nova` primitives (`input`, `textarea`, `label`, `select`, `switch`, `checkbox`, `alert`, `dialog`) generated via `npx shadcn@latest add`.

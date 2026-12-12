@@ -17,3 +17,19 @@
 - **Accessibility & Responsive Refinements:**
   - Added skip-to-content landmark link, keyboard focus rings, `tabular-nums`, semantic `<nav>`/`<main>`/`<header>` landmarks, mobile `Sheet` drawer with focus management, and 0 horizontal overflow verification at `1440×900`, `1280×800`, `768×1024`, and `390×844`.
 - **Audit Results:** `npx impeccable detect` executed cleanly; `npm run lint`, `npm run typecheck`, unit/integration/build/Playwright E2E tests verified.
+
+## [2026-12-12 21:05]
+
+### [Category: UI]
+- **Design Skills Applied:**
+  - `ui-ux-pro-max`: Queried three-panel editor composition and accessible form validation (`three panel editor configuration form builder dark`, `form validation accessible errors labels`), preserving input state on validation failures and focusing first invalid fields.
+  - `impeccable`: Eliminated `[nested-cards]` warnings across Agent Studio and Template Setup by replacing inner bordered boxes inside `<Card>` with flat hairline-divided `<section>` blocks (`divide-y divide-border`) and surface-tinted fieldsets, calibrated privacy notice line length, and matched `Dialog` overlay backdrop (`bg-background/75`) to `Sheet`.
+  - `shadcn`: Installed `input`, `textarea`, `label`, `select`, `switch`, `checkbox`, `alert`, and `dialog` primitives (`base-nova` / `@base-ui/react`); used `buttonVariants` on semantic `<Link>` actions (`Create Agent`, `Edit Agent`, `Use Template`).
+  - `anime-js`: Added scoped `createScope` transitions (`animate` on save confirmation and error alert reveals with `prefers-reduced-motion` bypass) alongside `MotionStaggerGroup`.
+  - `UISKILL.md`: Maintained OKLCH design tokens, WCAG AA contrast, fixed `en-US` number formatting to prevent SSR/client locale hydration mismatches, and updated `PRODUCT.md`, `DESIGN.md`, `Context.md`, and `Changelog.md`.
+- **UI & Functionality Changes:**
+  - Built Checkpoint 11 Agent Studio (`src/components/studio/*`, `/studio/new`, `/studio/[id]`) with sticky section navigation, live summary computed strictly from form state, two-tier client + server Zod validation, explicit output/tool mismatch repair button, optimistic `updatedAt` concurrency (`409` conflict handling), read-only `Permissions` and `HARD_BUDGET_LIMITS` bounds, and accessible unsaved-changes confirmation `Dialog` + `beforeunload` warning.
+  - Built privacy-first `ScholarshipProfileForm` and `ScholarshipTemplateSetup` (`/templates/scholarship-discovery`) supporting `Load Sample Profile` (`SAMPLE_DEMO_STUDENT_PROFILE`) in client state, explicit `not_provided` toggles so missing scores/income never coerce to `0`, and owner-scoped template instantiation via `POST /api/templates/scholarship-discovery/instantiate`.
+  - Connected real Checkpoint 11 CTAs on `/dashboard`, `/agents`, `/templates`, and `APP_NAVIGATION_GROUPS` (`Agent Studio`).
+- **Accessibility & Responsive Refinements:**
+  - Added `<label htmlFor>` bindings, `aria-invalid`, `aria-describedby`, `role="alert"` error banners, fixed-locale `.toLocaleString("en-US")`, and verified responsive layout with zero horizontal overflow at `1440×900`, `1280×800`, and `390×844`.

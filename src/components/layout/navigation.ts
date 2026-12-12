@@ -53,9 +53,21 @@ export const ROUTE_TITLES: Record<string, { title: string; subtitle: string }> =
     title: "My Agents",
     subtitle: "Configured agents in this workspace",
   },
+  "/templates/scholarship-discovery": {
+    title: "Configure Scholarship Discovery Agent",
+    subtitle: "Student profile & verified template instantiation",
+  },
   "/templates": {
     title: "Templates",
     subtitle: "Verified agent blueprints",
+  },
+  "/studio/new": {
+    title: "Create Agent",
+    subtitle: "Configure custom agent definition",
+  },
+  "/studio": {
+    title: "Edit Agent",
+    subtitle: "Agent Studio configuration",
   },
 };
 

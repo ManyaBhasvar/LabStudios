@@ -1,4 +1,6 @@
+import Link from "next/link";
 import {
+  ArrowRight,
   CheckCircle2,
   FileSpreadsheet,
   GraduationCap,
@@ -6,6 +8,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { buttonVariants } from "@/components/ui/button";
 import {
   Card,
   CardContent,
@@ -120,9 +123,13 @@ export function TemplateCard({
             (Shortlist, Eligibility Analysis, Sources & Verification)
           </span>
         </div>
-        <Badge variant="outline" className="text-xs text-muted-foreground">
-          Instantiation UI scheduled in Checkpoint 11
-        </Badge>
+        <Link
+          href={`/templates/${template.id}`}
+          className={buttonVariants({ variant: "default", size: "sm" })}
+        >
+          <span>Use Template</span>
+          <ArrowRight data-icon="inline-end" aria-hidden="true" />
+        </Link>
       </CardFooter>
     </Card>
   );

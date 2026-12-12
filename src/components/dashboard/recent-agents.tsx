@@ -35,9 +35,9 @@ export function RecentAgents({
         <EmptyState
           icon={Bot}
           title="No agents in your workspace yet."
-          description="Your specialized AI agents will appear here once created."
-          actionLabel="View templates"
-          actionHref="/templates"
+          description="Create a custom agent in Agent Studio or launch from the Scholarship Discovery template."
+          actionLabel="Create Agent"
+          actionHref="/studio/new"
         />
       ) : (
         <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">
@@ -52,9 +52,12 @@ export function RecentAgents({
               >
                 <div className="flex min-w-0 flex-col gap-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="truncate text-sm font-medium text-foreground">
+                    <Link
+                      href={`/studio/${agent.id}`}
+                      className="truncate text-sm font-medium text-foreground underline-offset-4 hover:text-primary-text hover:underline"
+                    >
                       {agent.name}
-                    </span>
+                    </Link>
                     {agent.templateId ? (
                       <Badge variant="outline" className="font-mono text-xs">
                         {agent.templateId}

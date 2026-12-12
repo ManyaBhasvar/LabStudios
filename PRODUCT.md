@@ -26,8 +26,8 @@ Unlike prompt wrappers or fragile single-loop chatbots, every agent runs through
 
 ## Capabilities and Constraints
 
-- **Implemented:** Landing page (`/`), Dashboard (`/dashboard`), My Agents read-only view (`/agents`), Template Registry gallery (`/templates`), `/api/health`, and `/api/session`.
-- **Deferred (Checkpoints 11–13):** Agent Studio configuration form, agent creation/editing/execution endpoints, Agent Workspace live timeline, Harness Inspector, interactive approvals UI, and artifact downloads.
+- **Implemented:** Landing page (`/`), Dashboard (`/dashboard`), My Agents (`/agents`), Template Registry gallery (`/templates`), Functional No-Code Agent Studio (`/studio/new`, `/studio/[id]`), Scholarship Discovery Template Setup (`/templates/scholarship-discovery`), `/api/health`, `/api/session`, `/api/agents`, `/api/agents/[id]`, and `/api/templates/scholarship-discovery/instantiate`.
+- **Deferred (Checkpoints 12–13):** Agent execution endpoints, Agent Workspace live timeline, Harness Inspector, interactive approvals UI, run history, and artifact downloads.
 - **Hard constraints:** Zero fabricated statistics, zero cross-owner data exposure, no background execution on page load, and honest empty/error states.
 
 ## Brand Commitments

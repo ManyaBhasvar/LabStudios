@@ -1,6 +1,6 @@
 import { Suspense } from "react";
 import Link from "next/link";
-import { Bot, FileSpreadsheet, FileText, Wrench } from "lucide-react";
+import { Bot, FileSpreadsheet, FileText, Pencil, Plus, Wrench } from "lucide-react";
 import AgentsLoading from "@/app/(app)/agents/loading";
 import { PageContainer } from "@/components/layout/page-container";
 import { EmptyState, ErrorState } from "@/components/shared/empty-state";
@@ -32,14 +32,23 @@ async function AgentsContent() {
     <PageContainer>
       <PageHeading
         title="My Agents"
-        description="Read-only inventory of agents saved in your current demo workspace. Creation, editing, and interactive launching will connect in Checkpoint 11."
+        description="Manage specialized AI agents saved in your current demo workspace, edit existing configurations, or build a new custom agent in Agent Studio."
         actions={
-          <Link
-            href="/templates"
-            className={buttonVariants({ variant: "outline", size: "sm" })}
-          >
-            <span>View templates</span>
-          </Link>
+          <>
+            <Link
+              href="/templates"
+              className={buttonVariants({ variant: "outline", size: "sm" })}
+            >
+              <span>Browse Templates</span>
+            </Link>
+            <Link
+              href="/studio/new"
+              className={buttonVariants({ variant: "default", size: "sm" })}
+            >
+              <Plus data-icon="inline-start" aria-hidden="true" />
+              <span>Create Agent</span>
+            </Link>
+          </>
         }
       />
 
@@ -52,9 +61,9 @@ async function AgentsContent() {
         <EmptyState
           icon={Bot}
           title="No agents in your workspace yet."
-          description="Your specialized AI agents will appear here once created."
-          actionLabel="Explore template gallery"
-          actionHref="/templates"
+          description="Create a custom AI agent in Agent Studio or start from the Scholarship Discovery template."
+          actionLabel="Build Your First Agent"
+          actionHref="/studio/new"
         />
       ) : (
         <MotionStaggerGroup className="grid gap-4 md:grid-cols-2">
@@ -102,13 +111,22 @@ async function AgentsContent() {
                   </span>
                 </CardContent>
 
-                <CardFooter className="justify-between border-t border-border bg-muted/30 text-xs text-muted-foreground">
-                  <span className="font-mono tabular-nums">
-                    v{agent.definitionVersion}
-                  </span>
-                  <span className="tabular-nums">
-                    Updated {formatRelativeOrShortDate(agent.updatedAt)}
-                  </span>
+                <CardFooter className="flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/30 text-xs text-muted-foreground">
+                  <div className="flex items-center gap-3">
+                    <span className="font-mono tabular-nums">
+                      v{agent.definitionVersion}
+                    </span>
+                    <span className="tabular-nums">
+                      Updated {formatRelativeOrShortDate(agent.updatedAt)}
+                    </span>
+                  </div>
+                  <Link
+                    href={`/studio/${agent.id}`}
+                    className={buttonVariants({ variant: "outline", size: "sm" })}
+                  >
+                    <Pencil data-icon="inline-start" aria-hidden="true" />
+                    <span>Edit Agent</span>
+                  </Link>
                 </CardFooter>
               </Card>
             );

@@ -1,6 +1,6 @@
 import { Suspense } from "react";
 import Link from "next/link";
-import { LayoutGrid } from "lucide-react";
+import { LayoutGrid, Plus } from "lucide-react";
 import DashboardLoading from "@/app/(app)/dashboard/loading";
 import { DashboardStatsStrip } from "@/components/dashboard/dashboard-stats";
 import { FeaturedTemplate } from "@/components/dashboard/featured-template";
@@ -26,13 +26,22 @@ async function DashboardContent() {
         title="Your AI agent workspace"
         description="Create specialized agents, execute real tasks, and deliver reliable results through an adaptive AI harness."
         actions={
-          <Link
-            href="/templates"
-            className={buttonVariants({ variant: "outline", size: "sm" })}
-          >
-            <LayoutGrid data-icon="inline-start" aria-hidden="true" />
-            <span>Browse templates</span>
-          </Link>
+          <>
+            <Link
+              href="/templates"
+              className={buttonVariants({ variant: "outline", size: "sm" })}
+            >
+              <LayoutGrid data-icon="inline-start" aria-hidden="true" />
+              <span>Browse templates</span>
+            </Link>
+            <Link
+              href="/studio/new"
+              className={buttonVariants({ variant: "default", size: "sm" })}
+            >
+              <Plus data-icon="inline-start" aria-hidden="true" />
+              <span>Create Agent</span>
+            </Link>
+          </>
         }
       />
 

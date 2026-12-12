@@ -1,6 +1,6 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { sanitizeDatabaseError } from "@/lib/database/errors";
+import { DatabaseError, sanitizeDatabaseError } from "@/lib/database/errors";
 import {
   assertRecordOwnership,
   assertValidOwnerId,
@@ -81,21 +81,37 @@ export async function updateAgentForOwner(
   client: SupabaseClient,
   ownerId: string,
   agentId: string,
-  input: UpdateAgentInput
+  input: UpdateAgentInput,
+  options?: { expectedUpdatedAt?: string }
 ): Promise<AgentRecord> {
   const validOwnerId = assertValidOwnerId(ownerId);
   const parsedInput = updateAgentInputSchema.parse(input);
 
-  const { data, error } = await client
+  let query = client
     .from("agents")
     .update(parsedInput)
     .eq("id", agentId)
-    .eq("owner_id", validOwnerId)
-    .select("*")
-    .maybeSingle();
+    .eq("owner_id", validOwnerId);
+
+  if (options?.expectedUpdatedAt) {
+    query = query.eq("updated_at", options.expectedUpdatedAt);
+  }
+
+  const { data, error } = await query.select("*").maybeSingle();
 
   if (error) {
     throw sanitizeDatabaseError(error);
+  }
+
+  if (!data && options?.expectedUpdatedAt) {
+    const existing = await getAgentForOwner(client, validOwnerId, agentId);
+    if (existing) {
+      throw new DatabaseError(
+        "CONFLICT",
+        "This agent was modified in another session. Reload before saving your changes.",
+        409
+      );
+    }
   }
 
   return assertRecordOwnership(data as AgentRecord | null, validOwnerId);
