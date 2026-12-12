@@ -27,6 +27,12 @@
   --color-input: var(--input);
   --color-border: var(--border);
   --color-destructive: var(--destructive);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-info: var(--info);
+  --color-info-foreground: var(--info-foreground);
   --color-accent-foreground: var(--accent-foreground);
   --color-accent: var(--accent);
   --color-muted-foreground: var(--muted-foreground);
@@ -64,9 +70,23 @@
   --accent: oklch(0.22 0.025 268);
   --accent-foreground: oklch(0.96 0.004 264);
   --destructive: oklch(0.65 0.2 24);
+  --success: oklch(0.69 0.16 158);
+  --success-foreground: oklch(0.14 0.02 158);
+  --warning: oklch(0.78 0.15 75);
+  --warning-foreground: oklch(0.16 0.02 75);
+  --info: oklch(0.72 0.13 230);
+  --info-foreground: oklch(0.14 0.02 230);
   --border: oklch(1 0 0 / 9%);
   --input: oklch(1 0 0 / 12%);
   --ring: oklch(0.62 0.21 268);
+  --duration-instant: 100ms;
+  --duration-fast: 150ms;
+  --duration-base: 250ms;
+  --duration-slow: 400ms;
+  --duration-page: 600ms;
+  --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
+  --ease-decelerate: cubic-bezier(0, 0, 0.2, 1);
+  --ease-accelerate: cubic-bezier(0.4, 0, 1, 1);
   --chart-1: oklch(0.62 0.21 268);
   --chart-2: oklch(0.68 0.16 285);
   --chart-3: oklch(0.72 0.14 230);
@@ -99,9 +119,23 @@
   --accent: oklch(0.22 0.025 268);
   --accent-foreground: oklch(0.96 0.004 264);
   --destructive: oklch(0.65 0.2 24);
+  --success: oklch(0.69 0.16 158);
+  --success-foreground: oklch(0.14 0.02 158);
+  --warning: oklch(0.78 0.15 75);
+  --warning-foreground: oklch(0.16 0.02 75);
+  --info: oklch(0.72 0.13 230);
+  --info-foreground: oklch(0.14 0.02 230);
   --border: oklch(1 0 0 / 9%);
   --input: oklch(1 0 0 / 12%);
   --ring: oklch(0.62 0.21 268);
+  --duration-instant: 100ms;
+  --duration-fast: 150ms;
+  --duration-base: 250ms;
+  --duration-slow: 400ms;
+  --duration-page: 600ms;
+  --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
+  --ease-decelerate: cubic-bezier(0, 0, 0.2, 1);
+  --ease-accelerate: cubic-bezier(0.4, 0, 1, 1);
   --chart-1: oklch(0.62 0.21 268);
   --chart-2: oklch(0.68 0.16 285);
   --chart-3: oklch(0.72 0.14 230);
@@ -121,10 +155,18 @@
   * {
     @apply border-border outline-ring/50;
   }
+  html {
+    @apply font-sans;
+    color-scheme: dark;
+    scrollbar-color: oklch(0.32 0.015 264) oklch(0.115 0.006 264);
+  }
   body {
     @apply bg-background text-foreground;
   }
-  html {
-    @apply font-sans;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-motion-surface] {
+    transition-property: opacity, color, background-color, border-color;
   }
 }

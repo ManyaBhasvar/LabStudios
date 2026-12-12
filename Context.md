@@ -1,0 +1,22 @@
+# Project Context — Dynamic AI Agent Studio
+
+## UI/Motion
+
+- **Design System Source of Truth:** [src/app/globals.css](file:///d:/Edvinci/src/app/globals.css) and [DESIGN.md](file:///d:/Edvinci/DESIGN.md), paired with [PRODUCT.md](file:///d:/Edvinci/PRODUCT.md).
+- **Selected Component Foundation:** `shadcn/ui` (`base-nova` preset using `@base-ui/react` primitives, Tailwind CSS v4, and `lucide-react` icons). Installed components: `badge`, `button`, `card`, `separator`, `skeleton`, `sheet`, `tooltip`.
+- **Motion Library:** `animejs` (`^5.0.1`) using named ESM imports (`createScope`, `animate`, `stagger`).
+- **Motion Budget Classification:** **Subtle / Utility (`Operate` mode)** — functional state feedback (`100ms–150ms` CSS transitions for hover/focus) and restrained one-time initial entrance staggers (`<= 250ms`, `translateY(8px -> 0)` + opacity only) via scoped React refs (`createScope`). No decorative bounce, particle, parallax, or continuous background animations.
+- **Shared Motion Tokens (`src/app/globals.css`):**
+  - `--duration-instant: 100ms`
+  - `--duration-fast: 150ms`
+  - `--duration-base: 250ms`
+  - `--duration-slow: 400ms`
+  - `--duration-page: 600ms`
+  - `--ease-standard: cubic-bezier(0.4, 0, 0.2, 1)`
+  - `--ease-decelerate: cubic-bezier(0, 0, 0.2, 1)`
+  - `--ease-accelerate: cubic-bezier(0.4, 0, 1, 1)`
+- **Target Device & Browser Matrix:** Desktop-first productivity workspace (`1440×900`, `1280×800`) adapting cleanly to tablet (`768×1024`) and mobile (`390×844`) across Chromium, Firefox, and Safari with full `prefers-reduced-motion` bypass.
+- **Design Decisions & Approved Deviations:**
+  - Retained existing `Geist` (`--font-geist-sans`) + `Geist_Mono` (`--font-geist-mono`) typography from Checkpoint 01 rather than introducing additional Google Fonts, preserving fast font loading and single-family `Operate`-mode precision.
+  - Preserved `@base-ui/react` `render` prop conventions rather than switching to Radix `asChild`.
+  - Used a single hairline-divided summary strip on the dashboard rather than repetitive icon-boxed metric cards, minimizing visual noise and card nesting.

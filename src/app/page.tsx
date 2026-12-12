@@ -1,5 +1,7 @@
-import { Bot, GraduationCap, ShieldCheck } from "lucide-react";
+import Link from "next/link";
+import { ArrowRight, Bot, GraduationCap, ShieldCheck } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { buttonVariants } from "@/components/ui/button";
 import {
   Card,
   CardDescription,
@@ -55,6 +57,19 @@ export default function HomePage() {
           <p className="max-w-2xl text-base leading-relaxed text-muted-foreground">
             {APP_IDENTITY.summary}
           </p>
+
+          <div className="flex flex-wrap items-center gap-3 pt-1">
+            <Link href="/dashboard" className={buttonVariants({ size: "lg" })}>
+              <span>Open Workspace</span>
+              <ArrowRight data-icon="inline-end" aria-hidden="true" />
+            </Link>
+            <Link
+              href="/templates"
+              className={buttonVariants({ variant: "outline", size: "lg" })}
+            >
+              <span>Explore Templates</span>
+            </Link>
+          </div>
         </header>
 
         <section
@@ -85,8 +100,8 @@ export default function HomePage() {
         </section>
 
         <footer className="border-t border-border pt-6 text-xs text-muted-foreground">
-          Foundation build · Checkpoint 01 initialized with Next.js App Router,
-          TypeScript, Tailwind CSS, and shadcn/ui.
+          Edvinci AI Hackathon 2026 · Built with Next.js App Router, TypeScript,
+          Tailwind CSS, and shadcn/ui.
         </footer>
       </div>
     </main>
