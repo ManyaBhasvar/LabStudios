@@ -13,7 +13,7 @@
 | Checkpoint 01 | Project Initialization and GitHub Repository Setup | Completed | Foundation, QA checks, and GitHub repo `ManyaBhasvar/LabStudios` verified |
 | Checkpoint 02 | Database, Environment and Deployment | Completed | Node `24.x`, env validation, demo-session isolation, 8-table Supabase schema & migrations, `/api/health`, `/api/session`, and live deployment at `https://dynamic-agent-studio.vercel.app` |
 | Checkpoint 03 | Gemini Model Integration and Unified AI Gateway | Completed | `@google/genai` `3.9.0`, AI Gateway, Gemini adapter, model registry, structured JSON output, `agentDecisionSchema`, resilience/error normalization, and live Gemini verification on `gemini-3.5-flash-lite` |
-| Checkpoint 04 | Functional Tools and Secure Tool Registry | Partially Completed (Blocked on Live `TAVILY_API_KEY`) | `exceljs` `4.4.0`, private `artifacts` bucket migration applied, `ToolRegistry`, `ToolGateway`, all 6 tools, Tavily fixtures, 50 unit tests, DB regression, live private artifact storage integration, build, lint, typecheck, and E2E tests passing; `npm run test:integration:tavily` and Vercel `TAVILY_API_KEY` await a real `TAVILY_API_KEY` |
+| Checkpoint 04 | Functional Tools and Secure Tool Registry | Completed | `exceljs` `4.4.0`, private `artifacts` bucket migration applied, `ToolRegistry`, `ToolGateway`, all 6 tools, Tavily fixtures, 50 unit tests, DB regression, live private artifact storage integration, live Tavily Search & Extract integration, build, lint, typecheck, and E2E tests passing; `TAVILY_API_KEY` configured in `.env.local` and Vercel |
 | Checkpoint 05+ | Agent Execution Loop, Dynamic Harness, Studio & Scholarship Discovery Agent | Not Started | Deferred to subsequent checkpoints |
 
 ---
@@ -41,15 +41,17 @@
 - **Unit Tests (`npm run test`):** 11 files, 50 tests passed (mocked SDK/Tavily/storage; 0 live quota consumed).
 - **Database Regression Tests (`npm run test:integration`):** 1 file, 2 tests passed against live Supabase (`vtmquogjvkiiobtzoijc`).
 - **Artifact & Private Storage Integration Tests (`npm run test:integration:artifacts`):** Passed (`1/1`) against live Supabase (`vtmquogjvkiiobtzoijc`) + private bucket `artifacts`: generated multi-sheet `.xlsx` & `.md`, verified idempotent duplicate `invocationId`, downloaded & reopened `.xlsx` via ExcelJS (including formula escaping `"'=1+1"`), verified cross-owner download rejection (`FORBIDDEN_OWNERSHIP`), verified `delete_artifact` blocked with `approval_required`, and cleaned up disposable test objects/records.
-- **Live Tavily Integration Test (`npm run test:integration:tavily`):** Blocked (`CONFIGURATION_ERROR: Research provider configuration is incomplete: TAVILY_API_KEY is required.`) because `TAVILY_API_KEY` is unset in `.env.local`.
+- **Live Tavily Integration Test (`npm run test:integration:tavily`):** Passed (`1/1`, `2365ms`) against live Tavily Search & Extract APIs via `ToolGateway`:
+  - `web_search`: returned `3` results (`searchDurationMs: 1876`, `isDiscoveryOnly: true`).
+  - `read_webpage`: extracted `20000` chars (`extractTruncated: true`, `extractDurationMs: 476`) from `https://opportunitiesnexus.com/mit-free-online-courses-2026`.
+- **Tavily CLI & Skills Onboarding:** Installed `tavily-cli` (`1.0.2`) and all 6 global Antigravity Tavily skills (`tavily-search`, `tavily-sdk`, `tavily-entity`, `tavily-list`, `tavily-monitor`, `tavily-research`) per `tavily.com/agent-setup/SKILL.md`.
 - **Lint & Typecheck (`npm run lint`, `npm run typecheck`):** Passed with 0 errors and 0 warnings.
 - **Production Build (`npm run build`):** Succeeded (Next.js `16.5.1` Turbopack).
 - **Playwright E2E (`npm run test:e2e`):** 3 Chromium smoke tests passed.
-- **Deployment Status:** `https://dynamic-agent-studio.vercel.app` preserves Checkpoint 01–03 functionality (`/`, `/api/health`, `/api/session`); `TAVILY_API_KEY` is not yet configured in Vercel.
+- **Deployment Status:** `https://dynamic-agent-studio.vercel.app` remains live and healthy (`/`, `/api/health`, `/api/session`); `TAVILY_API_KEY` (encrypted) is configured in Vercel production/preview environments. Note: live Tavily execution was verified locally via `npm run test:integration:tavily` because Checkpoint 04 exposes no public tool execution endpoint.
 
 ---
 
-## Remaining Blockers
+## Known Limitations
 
-1. **Missing `TAVILY_API_KEY`:** Obtain an API key from Tavily, add `TAVILY_API_KEY` to local `.env.local` and Vercel production environment variables, and run `npm run test:integration:tavily` to verify live Tavily Search & Extract.
-2. **Unrelated Working-Tree Files Preserved:** Pre-existing uncommitted local files (`.env.example`, `components.json`, `src/lib/{client,middleware,server}.ts`) remain outside Checkpoint 04 commits.
+1. **Unrelated Working-Tree Files Preserved:** Pre-existing uncommitted local files (`.env.example`, `components.json`, `src/lib/{client,middleware,server}.ts`) remain outside Checkpoint 04 commits.
