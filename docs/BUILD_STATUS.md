@@ -11,48 +11,47 @@
 | Checkpoint | Name | Status | Notes |
 | --- | --- | --- | --- |
 | Checkpoint 01 | Project Initialization and GitHub Repository Setup | Completed | Foundation, QA checks, and GitHub repo `ManyaBhasvar/LabStudios` verified |
-| Checkpoint 02 | Database, Environment and Deployment | Completed | Runtime config (`24.x`), env validation, demo-session isolation, 8-table Supabase schema & migrations applied, `/api/health` + `/api/session`, unit/integration/E2E tests passed, and deployed to `https://dynamic-agent-studio.vercel.app` |
-| Checkpoint 03+ | Agent Studio, Dynamic AI Harness & Scholarship Discovery Agent | Not Started | Deferred to subsequent checkpoints |
+| Checkpoint 02 | Database, Environment and Deployment | Completed | Node `24.x`, env validation, demo-session isolation, 8-table Supabase schema & migrations, `/api/health`, `/api/session`, and live deployment at `https://dynamic-agent-studio.vercel.app` |
+| Checkpoint 03 | Gemini Model Integration and Unified AI Gateway | Partially Completed (Blocked on Live Gemini Credentials) | `@google/genai` `3.9.0`, provider-independent AI Gateway, Gemini adapter, model registry, structured JSON validation, decision schema, resilience/error layer, and 36 unit + DB + E2E checks passing; awaiting `GEMINI_API_KEY` & `GEMINI_MODEL_ID` to verify live Gemini API calls |
+| Checkpoint 04+ | Tools, Dynamic AI Harness, Studio & Scholarship Discovery Agent | Not Started | Deferred to subsequent checkpoints |
 
 ---
 
-## Checkpoint 02 — Implemented Scope
+## Checkpoint 03 — Implemented Scope
 
-- **Runtime Standardization:** Added `.nvmrc` (`24`) and `"engines": { "node": "24.x" }` in `package.json`; configured Vercel project `nodeVersion` to `24.x`.
-- **Dependencies:** Added `@supabase/supabase-js` (`2.120.0`) and `server-only` (`0.0.1`).
-- **Environment Separation:** Implemented `src/lib/env/public.ts` and `src/lib/env/server.ts` (`server-only` protected), preferring `SUPABASE_SECRET_KEY` with documented `SUPABASE_SERVICE_ROLE_KEY` fallback, strict `DEMO_SESSION_SECRET` (>= 32 chars) validation, and zero requirement for Gemini/Tavily keys.
-- **Demo-Session System:** Implemented HMAC-SHA256 signed `HttpOnly` `SameSite=Lax` (`Secure` in production) session cookies in `src/lib/session/demo-session.ts`, `src/proxy.ts`, and `GET /api/session`, with `Cache-Control: private, no-store, max-age=0` and `validateRequestOrigin` CSRF origin validation.
-- **Database Schema & Migrations:** Authored and applied to Supabase project `dynamic-agent-studio` (`vtmquogjvkiiobtzoijc`, `ap-south-1`):
-  - `supabase/migrations/202612120001_initial_schema.sql`: `agents`, `runs`, `run_steps`, `run_events`, `checkpoints`, `evidence`, `artifacts`, `approvals`, composite ownership FKs, unique sequence constraints, immutable `runs.agent_definition_snapshot` trigger, indexes, RLS enabled, and `PUBLIC`/`anon`/`authenticated` access revoked.
-  - `supabase/migrations/202612120002_harden_function_search_path.sql`: `SET search_path = ''` on trigger functions (`0` Security Advisor warnings).
-- **Persistence & Health API:** Implemented typed contracts in `src/types/{agent,run,evidence,artifact,approval}.ts`, sanitized DB errors (`src/lib/database/errors.ts`), ownership-scoped helpers (`src/lib/database/{ownership,agents,runs}.ts`), and bounded-timeout `GET /api/health` (`src/lib/database/health.ts`, `src/app/api/health/route.ts`).
-- **Vercel Production Deployment:** Deployed `ManyaBhasvar/LabStudios` (`main`) to `https://dynamic-agent-studio.vercel.app` (project `prj_DbY5Gzfe2gX64kRgRwO5W8huYiR9`, Node.js `24.x`).
-
----
-
-## Technical Decisions
-
-1. **Next.js 16 `src/proxy.ts` Convention:** Used `src/proxy.ts` instead of deprecated `middleware.ts`, issuing/refreshing signed demo-session cookies only when `DEMO_SESSION_SECRET` is configured (never falling back to hardcoded secrets).
-2. **`server-only` + Vitest Alias:** Protected server modules (`env/server.ts`, `supabase/server.ts`, `session/demo-session.ts`, `database/*`) with `import "server-only"`, while mapping `server-only` to `empty.js` inside `vitest.config.mts` and `vitest.integration.config.mts` so Node test runners can import server modules cleanly.
-3. **Separate Integration Test Config:** Added `vitest.integration.config.mts` (loading `.env.local` if present) and `npm run test:integration` so unit tests (`npm run test`) remain credential-free while real DB tests run explicitly against Supabase.
-4. **Deny-by-Default RLS:** Enabled RLS with zero permissive policies and explicit `REVOKE ALL` from `PUBLIC, anon, authenticated`; all reads/writes occur server-side with `SUPABASE_SECRET_KEY` and explicit `owner_id` enforcement.
+- **Installed SDK:** `@google/genai` (`3.9.0`, `engines.node: ">=22.0.0"`).
+- **Files Created:**
+  - `src/lib/env/ai.ts` — Server-only Zod validation (`parseGeminiConfig`, `isGeminiConfigured`) for `GEMINI_API_KEY` and `GEMINI_MODEL_ID`.
+  - `src/providers/types.ts` — Provider-independent interfaces (`AIProvider`, `AIRequest`, `StructuredAIRequest`, `AIResponse`, `AIUsageMetadata`, `AIModelDescriptor`).
+  - `src/providers/errors.ts` — Normalized `AIProviderError` across 13 error codes with secret redaction and rate-limit vs. quota-exhaustion classification.
+  - `src/providers/schemas.ts` — Request validation, `zodSchemaToProviderJsonSchema` (converting Zod v4 schemas to Gemini-compatible JSON Schema), and strict `agentDecisionSchema` (`call_tool`, `ask_user`, `finish` proposal contract only).
+  - `src/providers/resilience.ts` — Bounded deadline timeout, combined caller/deadline `AbortSignal`, abortable jittered backoff, `Retry-After` respect, and max 1 retry limit.
+  - `src/providers/gemini.ts` — `@google/genai` adapter disabling SDK internal retries (`httpOptions.retryOptions.attempts = 1`), disabling tool auto-execution, normalizing finish reasons/empty/blocked/truncated outputs, and extracting real `usageMetadata`.
+  - `src/providers/model-registry.ts`, `src/providers/registry.ts`, `src/providers/gateway.ts` — Model registry, provider registry, and `AIGateway`.
+  - `tests/unit/providers/{schemas,errors,gateway,gemini}.test.ts` — 18 unit tests with mocked SDK.
+  - `tests/integration/gemini.integration.test.ts` — Opt-in live Gemini integration test (`npm run test:integration:gemini`).
+- **Files Modified:**
+  - `package.json` / `package-lock.json` — Added `@google/genai` and `test:integration:gemini` script (`test:integration` scoped cleanly to `database.integration.test.ts`).
+  - `README.md`, `docs/BUILD_STATUS.md` — Checkpoint 03 documentation.
 
 ---
 
-## Verification, Migration & Deployment Status
+## Verification & Test Results
 
-- **Supabase Migrations:** Both `initial_schema` (`20261212055049`) and `harden_function_search_path` applied to `vtmquogjvkiiobtzoijc`; `list_tables` confirmed all 8 tables (`rls_enabled: true`); `execute_sql` verified `anon`/`authenticated` `SELECT` denied and DB constraints active; Security Advisor returned `0` warnings.
-- **Unit Tests (`npm run test`):** 4 files, 18 tests passed (`app-config`, `env`, `demo-session`, `database-contracts`).
-- **Real Database Integration Tests (`npm run test:integration`):** 1 file, 2 tests passed against live Supabase (`vtmquogjvkiiobtzoijc`), verifying `/api/health` readiness, `anon` key RLS denial, owner isolation, cross-owner FK rejection, immutable `runs.agent_definition_snapshot`, and unique sequence enforcement.
-- **E2E Smoke Tests (`npm run test:e2e`):** 3 Chromium tests passed against local server with `.env.local` (landing page, `/api/health` HTTP `200`, `/api/session` workspace isolation + `HttpOnly` cookie).
-- **Live Vercel Verification (`https://dynamic-agent-studio.vercel.app`):**
-  - `/` returned HTTP `200` with title, tagline, and zero secret leaks.
-  - `/api/health` returned HTTP `200` (`status: "healthy"`, `database: "connected"`, `schema: "ready"`).
-  - `/api/session` issued `HttpOnly; Secure; SameSite=Lax` `das_demo_session` cookies with `Cache-Control: private, no-store, max-age=0`, preserved workspace IDs across repeat requests, and isolated distinct sessions.
-- **Local Node Note:** Local checks executed on Node `v26.13.0` while production Vercel deployment runs on Node `24.x`.
+- **Configured Model Identifier:** Not yet set in `.env.local` or Vercel (`GEMINI_API_KEY` and `GEMINI_MODEL_ID` unset).
+- **Live Gemini Integration Test (`npm run test:integration:gemini`):** Failed cleanly with expected `AIProviderError (CONFIGURATION_ERROR)`: `Gemini provider configuration is incomplete: GEMINI_API_KEY is required. GEMINI_MODEL_ID is required.`
+- **Unit Tests (`npm run test`):** 8 files, 36 tests passed (18 Checkpoint 01–02 + 18 Checkpoint 03 mocked provider/gateway tests).
+- **Database Regression Tests (`npm run test:integration`):** 1 file, 2 tests passed against live Supabase (`vtmquogjvkiiobtzoijc`).
+- **Lint & Typecheck (`npm run lint`, `npm run typecheck`):** Passed with 0 errors.
+- **Production Build (`npm run build`):** Succeeded (Next.js `16.5.1` Turbopack).
+- **Playwright E2E (`npm run test:e2e`):** 3 Chromium smoke tests passed.
+- **Runtime Compatibility:** Local machine is Node `v26.13.0`; Vercel deployment targets Node `24.x` (`package.json` `engines.node: "24.x"`, `.nvmrc: 24`, Vercel project `nodeVersion: 24.x`).
+- **Deployment Status:** Existing Vercel production deployment (`https://dynamic-agent-studio.vercel.app`) preserves Checkpoint 02 functionality without requiring Gemini keys at build time; production Gemini credentials remain unconfigured.
 
 ---
 
-## Known Notes & Next Checkpoint
+## Known Limitations & Outstanding Blockers
 
-- **Checkpoint 03+ (Out of Scope for Checkpoint 02):** Gemini API integration, Tavily web research integration, Dynamic AI Harness engines, no-code Agent Studio UI, Scholarship Discovery Agent, and ExcelJS spreadsheet export.
+1. **Missing Gemini Credentials:** `GEMINI_API_KEY` and `GEMINI_MODEL_ID` are not yet populated in `.env.local` or Vercel production environment variables, preventing live `npm run test:integration:gemini` verification.
+2. **Upstream Cancellation:** Per `@google/genai` SDK behavior, client-side `AbortSignal` cancels local awaiting/retries immediately, but cannot guarantee upstream server-side cancellation or prevent billing once an API request has been sent.
+3. **Working-Tree Uncommitted Files (External IDE Changes):** Uncommitted `@supabase/ssr` files (`src/lib/{client,server,middleware}.ts`), `components.json` registry update, and a live `SUPABASE_SECRET_KEY` written into `.env.example` remain outside Checkpoint 03 commits and were intentionally not staged.
