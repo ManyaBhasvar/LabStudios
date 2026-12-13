@@ -1,4 +1,7 @@
-import { computeActionFingerprint } from "@/core/intelligence/action-fingerprint";
+import {
+  computeActionFingerprint,
+  computeSearchQueryKey,
+} from "@/core/intelligence/action-fingerprint";
 import type { BlockedActionEntry, RunTaskState } from "@/core/harness/types";
 import type { RunStepRecord } from "@/types/run";
 
@@ -98,6 +101,36 @@ export class LoopDetector {
         fingerprint,
         occurrences: completedMatchingCount,
       };
+    }
+
+    // 4. Detect near-duplicate web searches that repeat the same normalized
+    // intent without any measurable progress. Different attributes or new
+    // entities keep a different key and are never blocked here.
+    if (toolName === "web_search") {
+      const rawQuery =
+        typeof argumentsObj.query === "string" ? argumentsObj.query : "";
+      const queryKey = rawQuery ? computeSearchQueryKey(rawQuery) : "";
+      if (queryKey) {
+        const sameIntentPrior = committedSteps.filter((step) => {
+          if (step.action_name !== "web_search") return false;
+          const payload = step.input_payload as Record<string, unknown> | null;
+          const priorQuery =
+            payload && typeof payload.query === "string" ? payload.query : "";
+          return priorQuery ? computeSearchQueryKey(priorQuery) === queryKey : false;
+        }).length;
+        // Two prior searches with the same normalized intent mean the third
+        // identical-intent query is redundant; queries that add a missing
+        // attribute or a new entity produce a different key and stay allowed.
+        if (sameIntentPrior >= 2) {
+          return {
+            isLoop: true,
+            kind: "duplicate_no_progress",
+            reason: `Blocked equivalent "${toolName}" query after ${sameIntentPrior} identical-intent searches with no new evidence (“${rawQuery.slice(0, 120)}”).`,
+            fingerprint,
+            occurrences: sameIntentPrior,
+          };
+        }
+      }
     }
 
     return {

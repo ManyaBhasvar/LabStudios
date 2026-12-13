@@ -56,6 +56,63 @@ export function computeActionFingerprint(
   return `${toolName}:${digest}`;
 }
 
+const SEARCH_STOPWORDS = new Set([
+  "a",
+  "about",
+  "an",
+  "and",
+  "best",
+  "compare",
+  "details",
+  "find",
+  "for",
+  "friendly",
+  "good",
+  "in",
+  "info",
+  "information",
+  "list",
+  "me",
+  "of",
+  "on",
+  "option",
+  "options",
+  "please",
+  "search",
+  "some",
+  "the",
+  "to",
+  "top",
+  "with",
+]);
+
+function stemSearchToken(token: string): string {
+  if (token.length > 4 && token.endsWith("s") && !token.endsWith("ss")) {
+    return token.slice(0, -1);
+  }
+  return token;
+}
+
+/**
+ * Normalizes a search query into a semantic intent key so equivalent wording
+ * can be compared without blocking genuinely different research requests.
+ * The key is order-independent and ignores filler words.
+ */
+export function computeSearchQueryKey(query: string): string {
+  const tokens = query
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .split(" ")
+    .filter(
+      (token) =>
+        token.length > 1 &&
+        !SEARCH_STOPWORDS.has(token) &&
+        !/^(?:one|two|three|four|five|at|least|exactly)$/.test(token)
+    )
+    .map(stemSearchToken);
+  return Array.from(new Set(tokens)).sort().join(" ");
+}
+
 export function computeEvidenceHash(ev: Pick<EvidenceRecord, "source_url" | "excerpt">): string {
   const payload = `${(ev.source_url ?? "").trim().toLowerCase()}::${ev.excerpt.trim().slice(0, 1000)}`;
   return crypto.createHash("sha256").update(payload).digest("hex").slice(0, 16);
