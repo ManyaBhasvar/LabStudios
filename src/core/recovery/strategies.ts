@@ -8,6 +8,7 @@ export type RecoveryStrategy =
   | "expand_context"
   | "compact_context"
   | "replan_remaining_steps"
+  | "compact_completion_request"
   | "restore_committed_state"
   | "reuse_existing_artifact"
   | "request_user_input"
@@ -133,6 +134,22 @@ export function selectRecoveryStrategy(params: {
         strategy: "retry_transient",
         reason: "Transient provider error may be retried within remaining budget.",
         shouldContinue: true,
+      };
+    case "OUTPUT_TRUNCATED":
+      return {
+        category,
+        strategy: "compact_completion_request",
+        reason:
+          "Model output stopped at the provider token limit; one bounded compact synthesis may recover a deterministic deliverable.",
+        shouldContinue: true,
+      };
+    case "INVALID_MODEL_OUTPUT":
+      return {
+        category,
+        strategy: hasUsefulCommittedWork ? "return_partial_result" : "stop_with_failure",
+        reason: "Malformed model output cannot be repaired without a valid structured response.",
+        shouldContinue: false,
+        targetTerminalStatus: hasUsefulCommittedWork ? "partially_completed" : "failed",
       };
     case "INVALID_TOOL_ARGUMENTS":
       return {

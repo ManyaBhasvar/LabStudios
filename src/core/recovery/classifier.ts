@@ -6,6 +6,7 @@ export const FAILURE_CATEGORIES = [
   "RATE_LIMITED",
   "QUOTA_EXCEEDED",
   "INVALID_MODEL_OUTPUT",
+  "OUTPUT_TRUNCATED",
   "INVALID_TOOL_ARGUMENTS",
   "SOURCE_UNAVAILABLE",
   "TOOL_UNAVAILABLE",
@@ -53,8 +54,15 @@ export function classifyExecutionFailure(error: unknown): ClassifiedFailure {
           safeReason: error.message,
           retryAfterMs: error.retryAfterMs,
         };
-      case "INVALID_MODEL_OUTPUT":
       case "OUTPUT_TRUNCATED":
+        // Distinct from malformed JSON or schema failure: the response stopped at
+        // the provider output-token limit and must never be executed as-is.
+        return {
+          category: "OUTPUT_TRUNCATED",
+          retryable: false,
+          safeReason: error.message,
+        };
+      case "INVALID_MODEL_OUTPUT":
         return {
           category: "INVALID_MODEL_OUTPUT",
           retryable: true,
