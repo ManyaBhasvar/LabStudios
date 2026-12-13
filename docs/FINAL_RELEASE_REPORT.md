@@ -102,3 +102,20 @@ Live workflow:
   restored to its placeholder content before committing, and no key is present in the
   release commit. The exposed keys should be rotated by the project owner.
 - No credential is tracked in the repository or embedded in the built client bundle.
+
+---
+
+## Round 3 hotfix addendum — 13 December 2026
+
+Round 3 defect resolution is recorded in [ROUND3_HOTFIX_REPORT.md](ROUND3_HOTFIX_REPORT.md).
+Accepted long objectives no longer fail on a downstream 500-character limit.
+Markdown reports that reproduce supplied knowledge are verified against the
+authorized snapshot instead of live web assumptions. The final verification
+report is the authoritative assessment and is labelled separately from preliminary
+structural checks. Scholarship spreadsheet proposals are normalized only for safe
+representation differences before validation.
+
+Both bounded live acceptance runs behaved correctly: controlled Markdown
+`completed` with 7/7 criteria, and the 744-character scholarship objective ended
+`partially_completed` with a downloadable three-sheet workbook and no objective
+length error. No historical QA artifact was modified.

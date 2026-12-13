@@ -36,11 +36,53 @@ export interface BuildVerifiedFindingsResult {
 /** Convert the existing spreadsheet proposal to server-evaluated scholarship
  * content before it can reach private storage. Legacy cell-only proposals retain
  * useful leads, but cannot confer eligibility or application availability. */
+/**
+ * Normalize only demonstrably safe representation differences in a scholarship
+ * spreadsheet proposal before schema validation:
+ * - explicit null eligibility rules mean "no verified conditions" (never a match)
+ * - omitted worksheet rows are rebuilt from validated structured records
+ * Malformed rows, unknown fields and invented records are never accepted.
+ */
+export function normalizeScholarshipSpreadsheetArguments(
+  raw: unknown
+): Record<string, unknown> {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return (raw ?? {}) as Record<string, unknown>;
+  }
+  const args = { ...(raw as Record<string, unknown>) };
+  const records = args.scholarshipRecords;
+  if (Array.isArray(records)) {
+    args.scholarshipRecords = records.map((record) => {
+      if (typeof record !== "object" || record === null || Array.isArray(record)) {
+        return record;
+      }
+      const copy = { ...(record as Record<string, unknown>) };
+      if (copy.eligibilityRules === null || copy.eligibilityRules === undefined) {
+        copy.eligibilityRules = {};
+      }
+      return copy;
+    });
+  }
+  const hasSheets = Array.isArray(args.sheets) && args.sheets.length > 0;
+  if (!hasSheets && Array.isArray(records) && records.length > 0) {
+    // The trusted builder owns all worksheet structure. These placeholder
+    // sheets let the proposal reach deterministic re-evaluation; they never
+    // create eligibility, deadlines or records.
+    args.sheets = buildScholarshipWorkbookInput({ findings: [] }).sheets;
+    if (typeof args.filename !== "string" || args.filename.trim().length === 0) {
+      args.filename = SCHOLARSHIP_WORKBOOK_FILENAME;
+    }
+  }
+  return args;
+}
+
 export function evaluateScholarshipWorkbookProposal(params: {
   arguments: Record<string, unknown>; profile: StudentProfile | null;
   evidence: readonly EvidenceRecord[]; runId: string;
 }): ReturnType<typeof buildScholarshipWorkbookInput> {
-  const proposed = generateSpreadsheetInputSchema.parse(params.arguments);
+  const proposed = generateSpreadsheetInputSchema.parse(
+    normalizeScholarshipSpreadsheetArguments(params.arguments)
+  );
   const structured = extractedScholarshipBatchSchema.safeParse({ scholarships: proposed.scholarshipRecords ?? [] });
   const shortlist = proposed.sheets.find((sheet) => sheet.name === SCHOLARSHIP_WORKBOOK_SHEETS[0]);
   const sources = proposed.sheets.find((sheet) => sheet.name === SCHOLARSHIP_WORKBOOK_SHEETS[2]);

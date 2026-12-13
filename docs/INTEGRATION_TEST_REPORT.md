@@ -202,3 +202,15 @@ After resolving Round 2 UI regressions (`R2-06` unsaved Studio navigation confir
 | Design System Audit | `npx impeccable detect src/` | **PASS** (`279` files regex-scanned) | Static regex scan cleanly exited `0` (`0` findings) |
 
 All prior Round 1 and Round 2 historical entries above are preserved verbatim. Checkpoint 15 human real-user validation remains pending.
+
+---
+
+## Round 3 hotfix verification — 13 December 2026
+
+All nine deterministic Supabase integration suites were rerun and passed after the
+Round 3 changes. Unit coverage is 36 files / 236 tests, evaluations 11/11,
+Playwright 13/13, lint and typecheck exit 0, and the production build succeeds with
+17 routes. The new `tests/unit/verification/round3-hotfix.test.ts` suite covers
+objective boundaries, requirement extraction, eight knowledge-backed Markdown
+cases and scholarship spreadsheet normalization. Live bounded runs and their run
+identifiers are recorded in [ROUND3_HOTFIX_REPORT.md](ROUND3_HOTFIX_REPORT.md).

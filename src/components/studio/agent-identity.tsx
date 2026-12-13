@@ -49,16 +49,23 @@ export function AgentIdentity({
       <div className="flex flex-col gap-5">
         <div className="flex flex-col gap-2">
           <div className="flex items-center justify-between gap-2">
-            <Label htmlFor="agent-name">
-              Agent Name <span className="text-destructive">*</span>
+            <Label id="agent-name-label" htmlFor="agent-name">
+              Agent Name{" "}
+              <span className="text-destructive" aria-hidden="true">
+                *
+              </span>
             </Label>
-            <span className="font-mono text-xs text-muted-foreground">
+            <span
+              aria-hidden="true"
+              className="font-mono text-xs text-muted-foreground"
+            >
               {name.length} / {MAX_AGENT_NAME_CHARS}
             </span>
           </div>
           <Input
             id="agent-name"
             name="name"
+            aria-labelledby="agent-name-label"
             value={name}
             maxLength={MAX_AGENT_NAME_CHARS}
             placeholder="e.g. Course Research Assistant"
@@ -79,14 +86,20 @@ export function AgentIdentity({
 
         <div className="flex flex-col gap-2">
           <div className="flex items-center justify-between gap-2">
-            <Label htmlFor="agent-description">Description</Label>
-            <span className="font-mono text-xs text-muted-foreground">
+            <Label id="agent-description-label" htmlFor="agent-description">
+              Description
+            </Label>
+            <span
+              aria-hidden="true"
+              className="font-mono text-xs text-muted-foreground"
+            >
               {description.length} / {MAX_AGENT_DESCRIPTION_CHARS}
             </span>
           </div>
           <Textarea
             id="agent-description"
             name="description"
+            aria-labelledby="agent-description-label"
             rows={3}
             value={description}
             maxLength={MAX_AGENT_DESCRIPTION_CHARS}

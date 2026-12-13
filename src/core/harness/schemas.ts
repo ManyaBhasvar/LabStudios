@@ -3,6 +3,17 @@ import { modelIdSchema } from "@/providers/schemas";
 import type { AgentDefinition, BudgetLimits } from "@/core/harness/types";
 import type { AgentRecord } from "@/types/agent";
 
+/**
+ * Single authoritative contract for the full user objective.
+ * The composer, run API, task analysis and plans must all accept the same
+ * range so an accepted objective can never fail later on a shorter limit.
+ * Display summaries have their own separate bounds.
+ */
+export const MAX_OBJECTIVE_CHARS = 4000;
+
+/** Short model-authored summaries are bounded separately from the objective. */
+export const MAX_SUMMARY_CHARS = 500;
+
 export const HARD_BUDGET_LIMITS: BudgetLimits = {
   maxSteps: 25,
   maxSearches: 12,
@@ -151,14 +162,14 @@ export const startRunInputSchema = z
   .object({
     ownerId: z.string().uuid(),
     agentId: z.string().uuid(),
-    userRequest: z.string().trim().min(2).max(4000),
+    userRequest: z.string().trim().min(2).max(MAX_OBJECTIVE_CHARS),
   })
   .strict();
 
 export const taskAnalysisSchema = z
   .object({
-    objective: z.string().trim().min(1).max(500),
-    requiredOutcome: z.string().trim().min(1).max(500),
+    objective: z.string().trim().min(1).max(MAX_OBJECTIVE_CHARS),
+    requiredOutcome: z.string().trim().min(1).max(MAX_OBJECTIVE_CHARS),
     relevantContextSummary: z.string().trim().min(1).max(1000),
     missingInformation: z.array(z.string().trim().min(1).max(300)).max(10),
     applicableTools: z.array(z.string().trim().min(1).max(100)).max(10),
@@ -177,7 +188,7 @@ export const planStepSchema = z
 
 export const agentPlanSchema = z
   .object({
-    objective: z.string().trim().min(1).max(500),
+    objective: z.string().trim().min(1).max(MAX_OBJECTIVE_CHARS),
     steps: z.array(planStepSchema).min(1).max(10),
   })
   .strict();

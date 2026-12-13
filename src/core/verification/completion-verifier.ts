@@ -2,6 +2,7 @@ import { verifyScholarshipDeliverable } from "@/core/scholarship/verification-ad
 import { evaluateBasicCompletion } from "@/core/harness/completion";
 import type { AgentDefinition, RunTaskState } from "@/core/harness/types";
 import type { PendingRunEvent } from "@/core/telemetry/events";
+import { buildVerificationOutcomeEvent } from "@/core/telemetry/verification-events";
 import type { StudentProfile } from "@/templates/scholarship-discovery/profile-schema";
 import { parseSavedStudentProfile } from "@/templates/scholarship-discovery/profile-schema";
 import { extractedScholarshipBatchSchema } from "@/core/scholarship/schemas";
@@ -162,6 +163,19 @@ export async function evaluateCompletionWithVerification(params: {
           ? "partially_verified"
           : "unverified";
       }
+      // Re-emit the authoritative outcome after domain criteria are merged so
+      // the terminal assessment can never contradict the persisted report
+      // (for example an earlier structural 3/3 followed by a semantic 3/4).
+      events.push(
+        buildVerificationOutcomeEvent({
+          status: report.status,
+          criteriaSatisfied: report.counts.criteriaSatisfied,
+          criteriaFailed: report.counts.criteriaFailed,
+          unsupportedClaims: report.counts.unsupportedClaims,
+          artifactsValidated: report.counts.artifactsValidated,
+          summary: `Final verification ${report.status}: ${report.counts.criteriaSatisfied}/${report.counts.requiredCriteriaEvaluated} required criteria passed (structural artifact checks passed separately from semantic requirement checks).`,
+        })
+      );
     }
     if (scholarshipCheck.suggestedAdaptationHint) {
       adapterHint = scholarshipCheck.suggestedAdaptationHint;

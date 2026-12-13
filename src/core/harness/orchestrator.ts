@@ -91,7 +91,10 @@ import {
 } from "@/core/telemetry/resource-events";
 import { buildPolicyViolationBlockedEvent } from "@/core/telemetry/safety-events";
 import { evaluateCompletionWithVerification } from "@/core/verification/completion-verifier";
-import { evaluateScholarshipWorkbookProposal } from "@/core/scholarship/workbook-builder";
+import {
+  evaluateScholarshipWorkbookProposal,
+  normalizeScholarshipSpreadsheetArguments,
+} from "@/core/scholarship/workbook-builder";
 import { parseSavedStudentProfile } from "@/templates/scholarship-discovery/profile-schema";
 import { genericSpreadsheetInputSchema } from "@/tools/schemas";
 import { buildAuthoritativeTerminalSummary } from "@/core/verification/objective-verifier";
@@ -2443,6 +2446,20 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
       );
 
       let resolvedDecision = decision;
+      if (
+        definition.templateId === "scholarship-discovery" &&
+        resolvedDecision.toolName === "generate_spreadsheet"
+      ) {
+        // Safe representation normalization runs before schema validation so an
+        // absent optional field or null eligibility block does not trigger a
+        // repeated invalid call. Malformed structures still fail validation.
+        resolvedDecision = {
+          ...resolvedDecision,
+          arguments: normalizeScholarshipSpreadsheetArguments(
+            resolvedDecision.arguments
+          ),
+        };
+      }
       const toolRegistry = this.toolGateway.getRegistry();
       if (
         toolRegistry.has(decision.toolName) &&

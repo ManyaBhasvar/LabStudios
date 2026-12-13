@@ -181,3 +181,21 @@ Following backend fixes (`94f8d4c`, `8813d33`), the remaining Round 2 UI and run
 - Production Vercel deployment verified `● Ready`: `dpl_BRUyLL55pWYVh3yYtJHhn78XNbd3` (`https://dynamic-agent-studio.vercel.app`) with live fresh-session custom (`ec8171bb-3c50-4cae-ab7b-93e9ef445b36`) and scholarship (`bd376217-2dac-4d08-8220-ab0ae5c4ad97`) workflows settling cleanly to `partially_completed` with verified downloadable `.xlsx` deliverables.
 
 **Checkpoint 15 Status:** Remains **incomplete** (live human real-user validation benchmark pending participant evidence); Checkpoint 16 not started.
+
+---
+
+## Round 3 independent QA hotfix — 13 December 2026
+
+Resolved the six Round 3 defects within the authorized scope: objective length
+contract (shared `MAX_OBJECTIVE_CHARS = 4000` for run, plan and task analysis),
+authoritative terminal verification reporting, knowledge-backed Markdown
+verification against the authorized knowledge snapshot, safe scholarship
+spreadsheet argument normalization before validation, requirement extraction and
+workbook evidence consistency, and single accessible names in Agent Studio.
+
+Observed results: lint, typecheck, build exit 0; 236 unit tests, 11 evaluations,
+9 Supabase integration suites and 13 Playwright tests pass. Two bounded live runs
+completed: a controlled Markdown run reached `completed` with 7/7 criteria and
+downloaded both correct records; a 744-character scholarship objective stayed
+valid end to end and ended `partially_completed` with an honest three-sheet
+workbook. Full detail is in [ROUND3_HOTFIX_REPORT.md](ROUND3_HOTFIX_REPORT.md).

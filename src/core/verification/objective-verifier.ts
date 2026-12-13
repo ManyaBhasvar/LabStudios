@@ -247,6 +247,52 @@ function hasPreferenceClause(text: string, term: RegExp): boolean {
   return foundPreferredOnly;
 }
 
+const NON_TOPIC_WORDS = new Set([
+  "retrieve", "find", "compare", "research", "identify", "include", "only",
+  "reproduce", "replicate", "transcribe", "restate", "copy", "supplied",
+  "prefer", "write", "create", "generate", "provide", "produce", "deliver",
+  "extract", "read", "use", "clearly", "supplied", "list", "evaluate",
+  "select", "report", "summarise", "summarize", "explain", "ensure", "avoid",
+  "note", "describe", "return", "output", "cite", "verify", "check", "gather",
+  "collect", "choose", "pick", "recommend", "class", "grade", "excel", "xlsx",
+  "markdown", "json", "csv", "url", "urls", "link", "links", "source",
+  "sources", "name", "provider", "cost", "pricing", "duration", "level",
+  "pacing", "format", "suitability", "official", "primary", "supporting",
+  "minimum", "maximum", "exactly", "free", "beginner", "self", "paced",
+  "both", "each", "all", "every", "one", "two", "three", "four", "five",
+  "six", "seven", "eight", "nine", "ten", "and", "the", "a", "an",
+]);
+
+/**
+ * Extract likely research entity names from the objective.
+ * Instruction verbs, adverbs and adjectives at clause starts are not
+ * research entities, and capitalisation alone must not create a topic.
+ */
+function extractTopicKeywords(objective: string): string[] {
+  const normalized = objective.replace(/[\u201c\u201d"'`]/g, " ");
+  const keywords: string[] = [];
+  for (const match of normalized.matchAll(/\b[A-Z][A-Za-z0-9+#-]{2,}\b/g)) {
+    const word = match[0];
+    const lower = word.toLowerCase();
+    if (NON_TOPIC_WORDS.has(lower)) continue;
+    const index = match.index ?? 0;
+    const before = normalized.slice(0, index).trimEnd();
+    const atClauseStart =
+      before.length === 0 || /[.!?:;\-\u2022\n]/.test(before.slice(-1));
+    if (atClauseStart && /ly$/.test(lower)) continue;
+    if (!keywords.includes(word)) keywords.push(word);
+  }
+  return keywords;
+}
+
+function normalizeClauseText(text: string): string {
+  return text
+    .replace(/[\u2013\u2014]/g, "-")
+    .replace(/[,\s;:]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 export function extractGenericObjectiveRequirements(params: {
   userRequest?: string;
   successCriteria?: readonly string[];
@@ -342,8 +388,16 @@ export function extractGenericObjectiveRequirements(params: {
       combined
     );
 
+  // An explicit request for web evidence must never be satisfied by stored
+  // knowledge, even when the same task also references supplied records.
+  const explicitlyRequiresWebEvidence =
+    /\b(?:official\s+(?:web\s+)?research|web\s+research|search\s+the\s+web|browse\s+the\s+(?:web|internet)|retrieved?\s+from\s+the\s+(?:web|internet)|official\s+(?:sources?|pages?|sites?|links?|urls?)|live\s+(?:web|internet|research))\b/i.test(
+      combined
+    );
+
   // Disabled capabilities cannot silently waive an objective requirement.
-  const requireRetrievedSources = asksForSourcesOrPages;
+  const requireRetrievedSources =
+    asksForSourcesOrPages || explicitlyRequiresWebEvidence;
   const requireOfficialSources = /\b(?:official|primary)\b/i.test(combined);
 
   const mandatoryConstraints: GenericMandatoryConstraint[] = [];
@@ -403,8 +457,7 @@ export function extractGenericObjectiveRequirements(params: {
   ).map((text) => text.trim())];
   const requestedFormat = /\b(?:excel|xlsx)\b/i.test(objective) ? "xlsx"
     : /\bmarkdown\b/i.test(objective) ? "md" : null;
-  const topicKeywords = [...new Set((objective.match(/\b[A-Z][A-Za-z0-9+#-]{2,}\b/g) ?? []).filter((word) =>
-    !/^(?:Find|Compare|Research|Identify|Include|Only|Prefer|Write|Create|Generate|Provide|Produce|Deliver|Extract|Read|Free|Beginner|Self|Excel|Markdown|XLSX|Class|Grade|ES6|At|Use|Supporting|Official|Primary|Minimum|Maximum|Exactly|URLs?|Links?|Sources?|Name|Provider|Cost|Pricing|Duration|Level|Pacing|Format|Suitability)$/i.test(word)))];
+  const topicKeywords = extractTopicKeywords(objective);
   // A narrow grammar covers supported mandatory constraints. Any residual
   // instruction stays unresolved rather than being discarded because a clause
   // also happens to mention a familiar entity or output format.
@@ -413,7 +466,8 @@ export function extractGenericObjectiveRequirements(params: {
       .split(/[^A-Za-z0-9_-]+/).filter((word) => word &&
         !topicKeywords.includes(word) &&
         !/^(?:a|an|the|that|are|is|be|all|each|every|for|include|required?|requires|only|must|of|with|in|and|to|at|least|exactly|one|two|three|four|five|distinct|different|unique|free|beginner|beginner-friendly|friendly|self-paced|access|supporting|evidence|official|primary|source|sources|pages?|links?|urls?|cost|pricing|duration|provider|prerequisites|license|excel|xlsx|markdown|workbook|report|output|format|comparison|find|compare|identify|verified|online|\d+)$/i.test(word));
-    if (residual.length && !unsupportedRequirements.includes(clause.trim())) unsupportedRequirements.push(clause.trim());
+    const normalizedClause = normalizeClauseText(clause);
+    if (residual.length && normalizedClause && !unsupportedRequirements.includes(normalizedClause)) unsupportedRequirements.push(normalizedClause);
   }
 
   return {
@@ -753,6 +807,420 @@ function inspectMarkdownEntities(params: {
   return { entities: inspected.entities, duplicateEntityNames: inspected.duplicateEntityNames };
 }
 
+// =========================================================================
+// Knowledge-backed deliverable verification (R3-03)
+// A task that asks the agent to reproduce supplied records must be verified
+// against the authorized run-scoped knowledge snapshot, not live web evidence.
+// =========================================================================
+
+export interface KnowledgeRecord {
+  key: string;
+  value: string;
+}
+
+const RECORD_LINE_RE =
+  /^\s*(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*|__)?([A-Za-z][A-Za-z0-9 _'/&.+#-]{0,58}?)(?:\*\*|__)?\s*(?:=|:)\s*(?:\*\*|__)?(.+?)(?:\*\*|__)?\s*$/;
+
+const SKIP_RECORD_KEY_RE =
+  /^(?:summary|overview|introduction|conclusion|methodology|sources?|references?|notes?|limitations?|recommendations?|title|date|author|status|description|objective|task|output|format|deliverable)$/i;
+
+function normalizeRecordKey(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/[`*_]/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function normalizeRecordValue(raw: string): string {
+  return raw
+    .replace(/[`*_]/g, "")
+    .replace(/[.,;:!?]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+function parseDeliverableRecords(text: string): {
+  records: KnowledgeRecord[];
+  duplicateKeys: string[];
+} {
+  const records: KnowledgeRecord[] = [];
+  const duplicateKeys: string[] = [];
+  const seen = new Set<string>();
+
+  const pushRecord = (rawKey: string, rawValue: string) => {
+    const key = rawKey.trim();
+    const value = rawValue.trim();
+    if (!key || !value) return;
+    if (key.split(/\s+/).length > 6) return;
+    if (SKIP_RECORD_KEY_RE.test(key)) return;
+    if (value.length > 300) return;
+    if (/^[-\u2013\u2014]+$/.test(value)) return;
+    if (normalizeRecordValue(key) === normalizeRecordValue(value)) return;
+    const keyNorm = normalizeRecordKey(key);
+    if (!keyNorm) return;
+    if (seen.has(keyNorm)) {
+      duplicateKeys.push(key);
+      return;
+    }
+    seen.add(keyNorm);
+    records.push({ key, value });
+  };
+
+  const lines = text.split(/\r?\n/);
+  let inFence = false;
+
+  // Markdown tables: first cell is the record name, second cell its value.
+  // The first row of each table block is its header, never a record.
+  let inTable = false;
+  let tableHeaderSeen = false;
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    const isTableLine = line.startsWith("|") && line.endsWith("|");
+    if (!isTableLine) {
+      inTable = false;
+      tableHeaderSeen = false;
+      continue;
+    }
+    if (!inTable) {
+      inTable = true;
+      tableHeaderSeen = false;
+    }
+    const cells = line
+      .slice(1, -1)
+      .split("|")
+      .map((cell) => cell.trim());
+    if (cells.length < 2) continue;
+    if (cells.every((cell) => /^:?-+:?$/.test(cell))) continue;
+    if (!tableHeaderSeen) {
+      tableHeaderSeen = true;
+      continue;
+    }
+    pushRecord(cells[0], cells[1]);
+  }
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (/^```/.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence || !line) continue;
+    if (/^#{1,6}\s/.test(line)) continue;
+    if (line.startsWith("|")) continue;
+    const match = line.match(RECORD_LINE_RE);
+    if (!match) continue;
+    pushRecord(match[1], match[2]);
+  }
+
+  return { records, duplicateKeys };
+}
+
+function collectKnowledgeStrings(
+  value: unknown,
+  out: string[],
+  keyHint?: string
+): void {
+  if (typeof value === "string") {
+    if (keyHint) out.push(`${keyHint} = ${value}`);
+    else out.push(value);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectKnowledgeStrings(item, out);
+    return;
+  }
+  if (typeof value === "object" && value !== null) {
+    for (const [key, nested] of Object.entries(
+      value as Record<string, unknown>
+    )) {
+      if (
+        typeof nested === "string" &&
+        key.length <= 40 &&
+        nested.length <= 300 &&
+        !nested.includes("\n")
+      ) {
+        out.push(`${key} = ${nested}`);
+      } else {
+        collectKnowledgeStrings(nested, out);
+      }
+    }
+  }
+}
+
+interface KnowledgeBackedEvaluationParams {
+  definition: AgentDefinition;
+  userRequest?: string;
+  requirements: GenericObjectiveRequirements;
+  targetContent?: ExtractedArtifactContent;
+  targetArtifact?: ArtifactVerificationResult;
+  ledger: readonly EvidenceLedgerEntry[];
+  proposedSummary?: string;
+}
+
+export function evaluateKnowledgeBackedDeliverable(
+  params: KnowledgeBackedEvaluationParams
+): GenericObjectiveEvaluationResult | null {
+  const {
+    definition,
+    userRequest,
+    requirements,
+    targetContent,
+    targetArtifact,
+    ledger,
+    proposedSummary,
+  } = params;
+
+  if (definition.templateId === "scholarship-discovery") return null;
+  if (!definition.enabledTools.includes("read_knowledge")) return null;
+  if (requirements.requireRetrievedSources) return null;
+  if (!targetContent?.markdownText) return null;
+
+  const objective = userRequest ?? "";
+  const asksToReproduceRecords =
+    /\b(?:reproduce|replicate|transcribe|restate|copy|fixtures?|supplied|provided records|given records|knowledge|knowledge base|workspace notes)\b/i.test(
+      objective
+    );
+  const explicitlyAsksWebEvidence =
+    /\b(?:web|internet|online|search|browse|official\s+(?:site|page|source|link|url)|live|latest|current)\b/i.test(
+      objective
+    );
+  if (!asksToReproduceRecords || explicitlyAsksWebEvidence) return null;
+
+  const knowledgeStrings: string[] = [];
+  collectKnowledgeStrings(definition.knowledgeContext, knowledgeStrings);
+  for (const entry of ledger) {
+    if (entry.sourceType !== "knowledge_context") continue;
+    const text = `${entry.fullText ?? ""}\n${entry.excerpt ?? ""}`.trim();
+    if (text) knowledgeStrings.push(text);
+  }
+  if (knowledgeStrings.length === 0) return null;
+
+  const trusted = parseDeliverableRecords(knowledgeStrings.join("\n"));
+  if (trusted.records.length === 0) return null;
+
+  const trustedByKey = new Map<string, KnowledgeRecord>();
+  for (const record of trusted.records) {
+    trustedByKey.set(normalizeRecordKey(record.key), record);
+  }
+
+  const delivered = parseDeliverableRecords(targetContent.markdownText);
+  const verified: KnowledgeRecord[] = [];
+  const contradicted: Array<{ delivered: KnowledgeRecord; expected: string }> =
+    [];
+  const unsupported: KnowledgeRecord[] = [];
+
+  for (const record of delivered.records) {
+    const keyNorm = normalizeRecordKey(record.key);
+    const expected = trustedByKey.get(keyNorm);
+    if (!expected) {
+      unsupported.push(record);
+    } else if (
+      normalizeRecordValue(record.value) ===
+      normalizeRecordValue(expected.value)
+    ) {
+      verified.push(record);
+    } else {
+      contradicted.push({ delivered: record, expected: expected.value });
+    }
+  }
+
+  const requiredCount =
+    requirements.minRequiredResults ?? trusted.records.length;
+  const criteria: CriterionEvaluationResult[] = [];
+  const issues: VerificationIssue[] = [];
+  const artifactRefs = targetArtifact ? [targetArtifact.artifactId] : [];
+
+  criteria.push({
+    criterionId: "knowledge_source_authorized",
+    description:
+      "Deliverable records are checked against the authorized run knowledge snapshot.",
+    required: true,
+    verificationMethod: "deterministic",
+    evidenceReferences: ledger
+      .filter((entry) => entry.sourceType === "knowledge_context")
+      .map((entry) => entry.evidenceId),
+    status: "verified",
+    reason: `${trusted.records.length} trusted knowledge record(s) are available for association checks; live web evidence is not required by this objective.`,
+  });
+
+  const quantityMet = verified.length >= requiredCount;
+  criteria.push({
+    criterionId: "knowledge_record_quantity",
+    description: `Deliverable reproduces at least ${requiredCount} distinct supplied record(s).`,
+    required: true,
+    verificationMethod: "deterministic",
+    evidenceReferences: artifactRefs,
+    status: quantityMet ? "verified" : "unverified",
+    reason: quantityMet
+      ? `${verified.length} distinct record(s) match the supplied knowledge exactly.`
+      : `${verified.length} distinct matching record(s) confirmed; ${requiredCount} required.${
+          delivered.duplicateKeys.length > 0
+            ? ` Duplicate entries were counted once (${delivered.duplicateKeys.join(", ")}).`
+            : ""
+        }`,
+  });
+  if (!quantityMet) {
+    issues.push({
+      severity: "error",
+      code: "KNOWLEDGE_RECORD_QUANTITY_UNMET",
+      message: `Deliverable contains ${verified.length} verified supplied record(s); ${requiredCount} required.`,
+      targetId: targetArtifact?.artifactId,
+    });
+  }
+
+  const accuracyMet = contradicted.length === 0 && verified.length > 0;
+  criteria.push({
+    criterionId: "knowledge_record_accuracy",
+    description:
+      "Delivered record values match the authorized supplied knowledge (entity-value associations, not keyword presence).",
+    required: true,
+    verificationMethod: "deterministic",
+    evidenceReferences: artifactRefs,
+    status: accuracyMet ? "verified" : "contradicted",
+    reason: accuracyMet
+      ? "Every delivered record value matches the trusted knowledge value."
+      : contradicted.length > 0
+        ? contradicted
+            .map(
+              (item) =>
+                `"${item.delivered.key}" reports "${item.delivered.value}" but supplied knowledge states "${item.expected}"`
+            )
+            .join("; ")
+        : "No verifiable record was delivered.",
+  });
+  if (!accuracyMet) {
+    issues.push({
+      severity: "error",
+      code: "KNOWLEDGE_RECORD_CONTRADICTED",
+      message:
+        contradicted.length > 0
+          ? contradicted
+              .map(
+                (item) =>
+                  `"${item.delivered.key}" value "${item.delivered.value}" contradicts supplied value "${item.expected}".`
+              )
+              .join(" ")
+          : "Delivered report contains no verifiable record.",
+      targetId: targetArtifact?.artifactId,
+    });
+  }
+
+  if (unsupported.length > 0) {
+    const message = `Unsupported additional claim(s) not present in the supplied knowledge: ${unsupported
+      .map((record) => `${record.key} = ${record.value}`)
+      .join(", ")}.`;
+    criteria.push({
+      criterionId: "knowledge_unsupported_claims",
+      description:
+        "No factual claim outside the supplied knowledge is presented as verified.",
+      required: true,
+      verificationMethod: "deterministic",
+      evidenceReferences: artifactRefs,
+      status: "unverified",
+      reason: message,
+    });
+    issues.push({
+      severity: "error",
+      code: "KNOWLEDGE_UNSUPPORTED_CLAIM",
+      message,
+      targetId: targetArtifact?.artifactId,
+    });
+  }
+
+  if (requirements.requestedFormat) {
+    criteria.push({
+      criterionId: "objective_deliverable_format",
+      description: "Original requested output format is preserved.",
+      required: true,
+      verificationMethod: "structural",
+      evidenceReferences: artifactRefs,
+      status:
+        targetArtifact?.fileFormat === requirements.requestedFormat
+          ? "verified"
+          : "unverified",
+      reason: `Original request requires ${requirements.requestedFormat}; delivered format is ${targetArtifact?.fileFormat ?? "none"}.`,
+    });
+  }
+
+  const claimedCount = extractClaimedEntityCountFromSummary(proposedSummary);
+  const summaryConsistent =
+    claimedCount === null || claimedCount <= verified.length;
+  if (!summaryConsistent) {
+    const message = `Proposed completion summary claims ${claimedCount} record(s), but verification confirmed ${verified.length}.`;
+    criteria.push({
+      criterionId: "completion_summary_consistency",
+      description:
+        "Final summary result count matches actual verified delivered records.",
+      required: true,
+      verificationMethod: "deterministic",
+      evidenceReferences: artifactRefs,
+      status: "contradicted",
+      reason: message,
+    });
+    issues.push({
+      severity: "error",
+      code: "SUMMARY_COUNT_MISMATCH",
+      message,
+      targetId: targetArtifact?.artifactId,
+    });
+  }
+
+  const entities: GenericDeliverableEntity[] = delivered.records.map(
+    (record) => {
+      const keyNorm = normalizeRecordKey(record.key);
+      const expected = trustedByKey.get(keyNorm);
+      const valueMatches =
+        expected !== undefined &&
+        normalizeRecordValue(record.value) === normalizeRecordValue(expected.value);
+      return {
+        rawName: record.key,
+        normalizedKey: keyNorm,
+        citedUrls: [],
+        rowValuesByHeader: { Value: record.value },
+        hasRetrievedSourceEvidence: Boolean(expected),
+        isSnippetOnly: false,
+        violatedConstraints: valueMatches
+          ? []
+          : [
+              expected
+                ? `Value contradicts supplied knowledge (${expected.value})`
+                : "Value is not present in supplied knowledge",
+            ],
+        missingAttributes: [],
+      };
+    }
+  );
+
+  const derivedClaims: StructuredClaim[] = verified.map((record, index) => ({
+    claimId: `knowledge_record_${index + 1}`,
+    subject: record.key,
+    claimType: "knowledge_record",
+    claimedValue: record.value,
+    valueKind: "text",
+    sourceUrl: null,
+    supportingExcerpt: `${record.key} = ${record.value}`,
+  }));
+
+  const artifactLabel = targetArtifact?.filename ?? "the generated report";
+  const authoritativeSummaryNote = quantityMet && accuracyMet
+    ? `Generated ${artifactLabel} reproducing ${verified.length} supplied record(s) verified against the authorized knowledge snapshot.`
+    : `Generated ${artifactLabel} containing ${verified.length} verified supplied record(s) of ${requiredCount} required${contradicted.length > 0 ? `, with ${contradicted.length} contradictory value(s)` : ""}.`;
+
+  return {
+    requirements,
+    verifiedEntityCount: verified.length,
+    distinctRawEntityCount: delivered.records.length,
+    entities,
+    derivedClaims,
+    criteria,
+    issues,
+    summaryConsistent,
+    authoritativeSummaryNote,
+  };
+}
+
 export function extractClaimedEntityCountFromSummary(
   summary: string | undefined
 ): number | null {
@@ -832,6 +1300,21 @@ export function evaluateGenericObjectiveDeliverable(params: {
   const targetContent = targetArtifact
     ? extractedContents.find((c) => c.artifactId === targetArtifact.artifactId)
     : undefined;
+
+  // A knowledge-backed reproduction task is evaluated against the authorized
+  // knowledge snapshot before any web-research or spreadsheet assumptions apply.
+  if (targetContent) {
+    const knowledgeEvaluation = evaluateKnowledgeBackedDeliverable({
+      definition,
+      userRequest,
+      requirements,
+      targetContent,
+      targetArtifact,
+      ledger,
+      proposedSummary,
+    });
+    if (knowledgeEvaluation) return knowledgeEvaluation;
+  }
 
   let inspectedEntities: GenericDeliverableEntity[] = [];
   let duplicateNames: string[] = [];

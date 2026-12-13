@@ -22,11 +22,21 @@ export function VerificationPanel({
     );
   }
 
+  const structuralIds = new Set([
+    "required_artifact_xlsx",
+    "required_artifact_md",
+    "xlsx_structure_integrity",
+    "objective_deliverable_format",
+  ]);
+  const unresolved = verification.criteria.filter(
+    (c) => c.required && c.status !== "verified"
+  );
+
   return (
     <div className="flex flex-col gap-3 border-t border-border py-4 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="font-medium text-foreground">
-          Evidence-Based Verification
+          Final Persisted Verification
         </p>
         <Badge
           variant="outline"
@@ -66,6 +76,17 @@ export function VerificationPanel({
         </div>
       </dl>
 
+      {unresolved.length > 0 ? (
+        <div className="flex flex-col gap-1 rounded-lg border border-warning/35 bg-warning/10 p-2.5">
+          <p className="font-medium text-foreground">Unresolved requirements</p>
+          <ul className="flex list-disc flex-col gap-1 pl-4 text-muted-foreground">
+            {unresolved.map((c) => (
+              <li key={`unresolved-${c.criterionId}`}>{c.reason}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
       {verification.criteria.length > 0 ? (
         <ul className="flex flex-col gap-2">
           {verification.criteria.map((c) => (
@@ -87,7 +108,14 @@ export function VerificationPanel({
                 />
               )}
               <div className="flex flex-col gap-0.5">
-                <span className="text-foreground">{c.description}</span>
+                <span className="text-foreground">
+                  {c.description}
+                  {structuralIds.has(c.criterionId) ? (
+                    <span className="ml-2 rounded-full border border-border px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-muted-foreground">
+                      Preliminary structural
+                    </span>
+                  ) : null}
+                </span>
                 <span className="text-muted-foreground">{c.reason}</span>
               </div>
             </li>
@@ -96,7 +124,9 @@ export function VerificationPanel({
       ) : null}
 
       <p className="text-xs text-muted-foreground">
-        Structural workbook checks and excerpt provenance verify retrieved records; open semantic facts remain unverified or marked for review.
+        This panel shows the final persisted assessment for the run. Preliminary
+        structural checks confirm file integrity only. They never prove that an
+        objective quantity, deadline or source requirement is satisfied.
       </p>
     </div>
   );

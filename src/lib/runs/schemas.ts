@@ -13,8 +13,10 @@ import type { ArtifactStatus } from "@/types/artifact";
 import type { VerificationStatus as EvidenceRowStatus } from "@/types/evidence";
 import type { RunStatus } from "@/types/run";
 
+import { MAX_OBJECTIVE_CHARS } from "@/core/harness/schemas";
+
 export const MIN_OBJECTIVE_CHARS = 2;
-export const MAX_OBJECTIVE_CHARS = 4000;
+export { MAX_OBJECTIVE_CHARS };
 export const MAX_USER_INPUT_CHARS = 4000;
 export const MAX_RUN_API_BODY_BYTES = 64 * 1024;
 
