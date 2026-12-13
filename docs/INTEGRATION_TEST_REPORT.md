@@ -176,3 +176,29 @@ Two bounded workflows were then created through the actual production Studio/tem
 The scholarship attempt also recorded invalid model-proposed spreadsheet arguments (nested rules/rows supplied as strings), which were rejected by schema validation. Neither paused run was represented as completed. Both remain preserved for ordinary recovery; no repeated task restarts or artificial resource increases were used. These attempts do not establish live workbook correctness, and full Round 3 acceptance remains open. Private screenshots and execution JSON were kept outside the tracked release.
 
 A final parsing review added a focused correction and regression: uppercase source/column labels such as `URLs` must not be inferred as additional research topic names. The updated deterministic suite passes 210/210 tests; release lint, build, and generated-type typecheck are checked independently of the unfinished local navigation draft. This follow-up changes shared requirement parsing and documents actual release evidence; it does not claim that provider-dependent end-to-end verification or pending R2-06/R2-08 UI work is complete.
+
+
+## Round 2 integration & UI closure verification — 13 December 2026 (`e0300b7`)
+
+After resolving Round 2 UI regressions (`R2-06` unsaved Studio navigation confirmation, `R2-08` historical snapshot version badge in Workspace header, commit `8db79ed`) and Gemini structured spreadsheet tool-formatting FSM overflow (`normalizeJsonSchemaNode` + `genericSpreadsheetInputSchema`, commit `e0300b7`), the complete automated verification suite ran against `e0300b7`:
+
+| Verification Check | Command | Outcome & Count | Notes |
+| --- | --- | --- | --- |
+| Static Analysis | `npm run lint` | **PASS** (`0` errors, `0` warnings) | Clean ESLint across repo |
+| Type Checking | `npm run typecheck` | **PASS** (`0` errors) | Full TypeScript verification |
+| Unit & Regression Suite | `npm run test` | **PASS** (`35` files, `211/211` tests) | Covers `R2-01` (`32`), `R2-02`/`R2-05` (`12`), `R2-03` (`10`), `providers/schemas` (`5`) |
+| Controlled Harness Eval | `npm run test:evaluation` | **PASS** (`1` file, `11/11` tests) | Covers Basic vs Dynamic (`8`), Recovery `R01–R08`, Verification/Safety, Scholarship `T01–T10` |
+| Database Integration | `npm run test:integration` | **PASS** (`2/2` tests) | Schema health + owner isolation / RLS |
+| Artifacts Integration | `npm run test:integration:artifacts` | **PASS** (`1/1` test) | Private storage + idempotency + approval block |
+| Orchestrator Integration | `npm run test:integration:orchestrator` | **PASS** (`1/1` test) | Lease-protected orchestrator + ExcelJS |
+| Recovery Integration | `npm run test:integration:recovery` | **PASS** (`1/1` test) | Checkpoint resume + expired lease reconciliation |
+| Verification/Safety Integration | `npm run test:integration:verification-safety` | **PASS** (`1/1` test) | Claim checks + protected delete approval lifecycle |
+| Scholarship Integration | `npm run test:integration:scholarship` | **PASS** (`1/1` test) | 3-sheet scholarship execution through shared harness |
+| Agent Studio Integration | `npm run test:integration:agent-studio` | **PASS** (`1/1` test) | CRUD + optimistic concurrency + immutable snapshots |
+| Run Workspace Integration | `npm run test:integration:run-workspace` | **PASS** (`1/1` test) | Lifecycle + pause/resume/stop + owner isolation |
+| Approvals/History Integration | `npm run test:integration:approvals-artifacts-history` | **PASS** (`1/1` test) | Approval execute/reject + download + history reopen |
+| Production Build | `npm run build` | **PASS** (`17/17` routes) | Next.js 16.5.1 Turbopack build |
+| Playwright End-to-End | `npx playwright test --workers=2 --timeout=60000` | **PASS** (`13/13` specs in `59.8s`) | Includes `round2-ui-regressions.spec.ts` (`R2-06` + `R2-08`) and `qa-regressions.spec.ts` (`QA-01` + `QA-03`) |
+| Design System Audit | `npx impeccable detect src/` | **PASS** (`279` files regex-scanned) | Static regex scan cleanly exited `0` (`0` findings) |
+
+All prior Round 1 and Round 2 historical entries above are preserved verbatim. Checkpoint 15 human real-user validation remains pending.

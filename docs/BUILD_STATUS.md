@@ -158,3 +158,26 @@ Two bounded workflows were then created through the actual production Studio/tem
 The scholarship attempt also recorded invalid model-proposed spreadsheet arguments (nested rules/rows supplied as strings), which were rejected by schema validation. Neither paused run was represented as completed. Both remain preserved for ordinary recovery; no repeated task restarts or artificial resource increases were used. These attempts do not establish live workbook correctness, and full Round 3 acceptance remains open. Private screenshots and execution JSON were kept outside the tracked release.
 
 A final parsing review added a focused correction and regression: uppercase source/column labels such as `URLs` must not be inferred as additional research topic names. The updated deterministic suite passes 210/210 tests; release lint, build, and generated-type typecheck are checked independently of the unfinished local navigation draft. This follow-up changes shared requirement parsing and documents actual release evidence; it does not claim that provider-dependent end-to-end verification or pending R2-06/R2-08 UI work is complete.
+
+
+## Round 2 final QA closure — 13 December 2026
+
+Following backend fixes (`94f8d4c`, `8813d33`), the remaining Round 2 UI and runtime tool-schema defects were resolved, pushed, deployed, and live-retested:
+
+- **R2-06 (Unsaved Studio Navigation):** Added `src/components/layout/unsaved-navigation-context.tsx` (`UnsavedNavigationProvider`, `GuardedLink`) and wired it into `AppShell`, `AppSidebar`, `SidebarNavList`, `AppHeader`, `MobileNavigation`, and `AgentStudio` so sidebar/header/mobile navigation prompts `Discard unsaved changes?` and supports `Keep Editing` vs `Discard Changes`.
+- **R2-08 (Historical Snapshot Version Distinction):** Updated `AgentWorkspace` + `WorkspaceHeader` so reopened runs explicitly render `Snapshot v{displayVersion}` plus immutable snapshot tool/format/name and display `Current agent v{agent.definitionVersion}` when the mutable Studio definition has advanced.
+- **Spreadsheet Tool Schema Repair & Custom-Agent Isolation (`e0300b7`):** Stripped FSM-heavy `minItems`/`maxItems`/`minimum`/`maximum` bounds in `zodSchemaToProviderJsonSchema` (fixing Gemini `400 INVALID_ARGUMENT: too many states for serving` during structured tool argument repair while retaining full Zod validation locally), added `genericSpreadsheetInputSchema` and `sanitizeToolParametersForAgent` so non-scholarship custom agents exclude `scholarshipRecords` from tool parameters and repair schemas, and ensured non-empty objective failure reasons in `src/core/verification/objective-verifier.ts`.
+
+### Post-Edit Verification Summary (`e0300b7`)
+
+- `npm run lint`: PASS (`0` errors, `0` warnings)
+- `npm run typecheck`: PASS (`0` errors)
+- `npm run test` (`vitest run`): PASS (`35` files, `211/211` tests)
+- `npm run test:evaluation`: PASS (`1` file, `11/11` tests)
+- All `9` Supabase integration suites (`database` `2/2`, `artifacts` `1/1`, `orchestrator` `1/1`, `recovery` `1/1`, `verification-safety` `1/1`, `scholarship` `1/1`, `agent-studio` `1/1`, `run-workspace` `1/1`, `approvals-artifacts-history` `1/1`): PASS
+- `npm run build` (`next build`): PASS (`17/17` routes)
+- `npx playwright test --workers=2 --timeout=60000`: PASS (`13/13` specs in `59.8s`, including `tests/e2e/round2-ui-regressions.spec.ts`)
+- `npx impeccable detect src/`: PASS (`279` files regex-scanned, `0` findings)
+- Production Vercel deployment verified `● Ready`: `dpl_BRUyLL55pWYVh3yYtJHhn78XNbd3` (`https://dynamic-agent-studio.vercel.app`) with live fresh-session custom (`ec8171bb-3c50-4cae-ab7b-93e9ef445b36`) and scholarship (`bd376217-2dac-4d08-8220-ab0ae5c4ad97`) workflows settling cleanly to `partially_completed` with verified downloadable `.xlsx` deliverables.
+
+**Checkpoint 15 Status:** Remains **incomplete** (live human real-user validation benchmark pending participant evidence); Checkpoint 16 not started.
