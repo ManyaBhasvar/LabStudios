@@ -404,7 +404,7 @@ export function extractGenericObjectiveRequirements(params: {
   const requestedFormat = /\b(?:excel|xlsx)\b/i.test(objective) ? "xlsx"
     : /\bmarkdown\b/i.test(objective) ? "md" : null;
   const topicKeywords = [...new Set((objective.match(/\b[A-Z][A-Za-z0-9+#-]{2,}\b/g) ?? []).filter((word) =>
-    !/^(?:Find|Compare|Research|Identify|Include|Only|Prefer|Write|Create|Generate|Provide|Produce|Deliver|Extract|Read|Free|Beginner|Self|Excel|Markdown|XLSX|Class|Grade|ES6|At|Use|Supporting|Official|Primary|Minimum|Maximum|Exactly)$/i.test(word)))];
+    !/^(?:Find|Compare|Research|Identify|Include|Only|Prefer|Write|Create|Generate|Provide|Produce|Deliver|Extract|Read|Free|Beginner|Self|Excel|Markdown|XLSX|Class|Grade|ES6|At|Use|Supporting|Official|Primary|Minimum|Maximum|Exactly|URLs?|Links?|Sources?|Name|Provider|Cost|Pricing|Duration|Level|Pacing|Format|Suitability)$/i.test(word)))];
   // A narrow grammar covers supported mandatory constraints. Any residual
   // instruction stays unresolved rather than being discarded because a clause
   // also happens to mention a familiar entity or output format.

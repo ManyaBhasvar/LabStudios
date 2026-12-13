@@ -160,3 +160,19 @@ The user subsequently requested committing and deploying the verified changes. T
 A separate Git checkout was installed from the unchanged lockfile and validated independently of those excluded working-tree changes. The release checkout passes full ESLint, typecheck after Next.js generated its route types, 209 unit tests, 11 evaluations, and the production build. The additional cases cover a standalone mandatory free-access clause and a mandatory condition inside a criterion beginning with “Prefer”. The full Playwright suite passed 12/12 in 45.9 seconds against `next start` with two workers and a 60-second test-runner timeout. The preceding dev-server rerun was interrupted after repeated Google Fonts network timeouts; no application limits or assertions were relaxed. Earlier command failures above remain historical evidence.
 
 Selective staging contains 34 relevant source/test/documentation files, no dependency/lockfile changes, no credentials or private artifacts, and excludes all unfinished layout/navigation files. A credential-pattern scan found no matches. The original three QA evidence hashes remain unchanged. GitHub’s existing Vercel integration is the deployment mechanism; its status will be checked against the exact pushed commit. Full live production research workflows and Round 3 acceptance are separate from these release packaging checks and are not certified by this note.
+
+
+## Verified deployment and bounded production attempts — 13 December 2026
+
+Backend release commit `94f8d4c00b8520c818028a409aa52951fa1b2af4` was committed and pushed to `origin/main`. GitHub’s Vercel check reported success for that exact SHA: [deployment 7UMFRarj9panYu9kjJ921d7oz3cV](https://vercel.com/bhavsarmanya0701-2893s-projects/dynamic-agent-studio/7UMFRarj9panYu9kjJ921d7oz3cV). The production homepage returned HTTP 200 with the application identity. `/api/health` returned HTTP 200 and `healthy`, database `connected`, schema `ready`, at `2026-12-13T09:36:35.727Z`.
+
+Two bounded workflows were then created through the actual production Studio/template UI in one fresh signed demo browser context, using normal permissions and no fixture injection or bypass:
+
+| Workflow | Run ID | Observed outcome | Tool/model calls | Artifact/download |
+| --- | --- | --- | --- | --- |
+| Custom course research, two evidence-backed free beginner self-paced JavaScript results | e8fa6dd9-4e92-439a-bd5a-9ddc757b2c51 | `paused` after approximately 45.1s; AI provider service temporarily unavailable | 3 tool calls, 5 logical model calls | None generated; download not validated |
+| Scholarship research, saved fictional Class 11 Science Gujarat profile, 90%, income unknown | 9117bb76-ed70-4c80-9122-225abd7d90e4 | `paused` after approximately 67.0s; AI provider service temporarily unavailable | 5 tool calls, 7 logical model calls | None generated; download not validated |
+
+The scholarship attempt also recorded invalid model-proposed spreadsheet arguments (nested rules/rows supplied as strings), which were rejected by schema validation. Neither paused run was represented as completed. Both remain preserved for ordinary recovery; no repeated task restarts or artificial resource increases were used. These attempts do not establish live workbook correctness, and full Round 3 acceptance remains open. Private screenshots and execution JSON were kept outside the tracked release.
+
+A final parsing review added a focused correction and regression: uppercase source/column labels such as `URLs` must not be inferred as additional research topic names. The updated deterministic suite passes 210/210 tests; release lint, build, and generated-type typecheck are checked independently of the unfinished local navigation draft. This follow-up changes shared requirement parsing and documents actual release evidence; it does not claim that provider-dependent end-to-end verification or pending R2-06/R2-08 UI work is complete.

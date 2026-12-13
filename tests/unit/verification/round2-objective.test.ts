@@ -119,6 +119,11 @@ describe("Protected requirement parsing", () => {
     expect(result.passed).toBe(false);
     expect(result.report.criteria.find((criterion) => criterion.criterionId === "custom_criterion_1")?.required).toBe(true);
   });
+  it("treats URL and column labels as fields rather than extra research topics", async () => {
+    const result = await assess({ request: "Compare two free beginner-friendly self-paced JavaScript courses with supporting evidence and official course URLs." });
+    expect(result.passed).toBe(true);
+    expect(result.genericObjective?.requirements.topicKeywords).toEqual(["JavaScript"]);
+  });
   it("does not equate another course on the same provider host with evidence", async () => {
     const result = await assess({ evidenceNames: ["Unrelated JavaScript course", "Unrelated JavaScript course"] });
     expect(result.genericObjective?.verifiedEntityCount).toBe(0); expect(result.passed).toBe(false);
