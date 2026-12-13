@@ -23,7 +23,8 @@
 | Checkpoint 11 | Functional No-Code Agent Studio & Scholarship Template Setup | Completed | Owner-scoped APIs (`/api/agents`, `/api/agents/[id]`, `/api/templates/scholarship-discovery/instantiate`), 3-panel Studio (`/studio/new`, `/studio/[id]`), Scholarship profile & `Load Sample Profile` setup (`/templates/scholarship-discovery`), shadcn form primitives, optimistic concurrency (`409`), privileged override rejection (`400`), template guardrails, connected Dashboard/Agents/Templates actions, unit + DB integration (`test:integration:agent-studio`) + Playwright E2E passing |
 | Checkpoint 12 | Agent Workspace, Run APIs & Live Dynamic Harness Inspector | Completed | Owner-scoped Run APIs (`/api/runs`, `/api/runs/[id]`, `/events`, `/advance`, `/pause`, `/resume`, `/stop`, `/input`), 3-panel `/workspace/[id]` & Harness Inspector (`Config`, `Intel`, `Usage`, `Verify`), `tabs`/`progress`/`scroll-area`, single live Scholarship Workspace run (`4` steps, `45.0s` / `50.58s` E2E, Harness `v5`, `4` compactions, `6` evidence records, `scholarship-discovery-results.xlsx`), `impeccable detect` clean scans (`0` findings), unit (`6/6`) + DB integration (`test:integration:run-workspace`) + Playwright (`10/10`) passing |
 | Checkpoint 13 | Interactive Approvals, Artifact Downloads & Run History | Completed | Approval APIs (`/api/runs/[id]/approvals`, `/decision`), `ApprovalCard` + `ApprovalConfirmationDialog`, exact `delete_artifact` execution & rejection preservation, private Storage downloads (`/api/artifacts/[artifactId]/download` for `.xlsx` & `.md`, `410` on deleted), `/history` + filters + immutable snapshot retention, Dashboard/nav links, `impeccable detect` (`exit=0`), unit (`149/149`), DB/Storage integration (`test:integration:approvals-artifacts-history`), and Playwright (`11/11`) passing |
-| Checkpoint 14+ | Full Integration Evaluation & Final Submission Preparation | Not Started | Deferred to subsequent checkpoint |
+| Checkpoint 14 | Complete Product Integration & QA | Completed | Critical P0 scholarship objective-quantity/open-deadline/evidence completion fix & Cases A–E regressions (`completion-requirements.test.ts`), `31` unit files (`155/155`), `11/11` evals (`T01–T10`, `R01–R08`, `V01–V06`/`S01–S06`, Basic vs Dynamic), all `9` deterministic Supabase integration suites, clean detached worktree `npm ci`/`build`/`typecheck`/`lint`, `36` route×viewport responsive/a11y checks, Playwright (`11/11`), live Vercel production execution of Workflow A (`Scholarship Discovery Agent` -> `partially_completed` on unmet verified-open count) and Workflow B (`Course Research Assistant` -> `completed`), cross-session `404`/`403`/`400` security audit, and `docs/INTEGRATION_TEST_REPORT.md` |
+| Checkpoint 15+ | Real-User Validation Benchmarking & Final Submission | Not Started | Deferred to subsequent checkpoints |
 
 ---
 
@@ -97,6 +98,21 @@
   - Authorized downloads return `.xlsx` and `.md` bytes from private Supabase Storage (`artifacts` bucket remains private) with sanitized `Content-Disposition: attachment` headers, `nosniff`, `Cache-Control: private, no-store`, `410` rejection for `deleted` rows, and preserved deleted metadata without download controls.
 - **Persistent Run History & Dashboard Links (`src/lib/runs/history-read-model.ts`, `src/app/(app)/history/`, `src/components/history/`, `src/components/layout/navigation.ts`, `src/components/dashboard/recent-activity.tsx`):**
   - Added `Activity → History` (`/history`) and `Build → Agent Studio` (`/studio/new`), owner-scoped agent/status/search filters + `"Load More Runs"`, immutable `agent_definition_snapshot` metadata preservation, non-auto-restarting historical reopening (`/workspace/[id]?runId=...`), and Dashboard `"View History"` / `"Open Run"` links.
+
+---
+
+## Checkpoint 14 — Integration & QA Summary
+
+- **Critical Scholarship Completion-Status Fix (`DEF-14-01`):**
+  - Updated `src/core/scholarship/verification-adapter.ts` (`extractScholarshipObjectiveRequirements`, `verifyScholarshipDeliverable`), `src/core/verification/completion-verifier.ts`, and `src/core/harness/orchestrator.ts` so Scholarship Discovery runs validate:
+    - Requested open-scholarship quantity (excluding academic class/grade numerals such as `Class 11` or `Grade 12`),
+    - Verified open deadline & primary `read_webpage` evidence requirements per suitable shortlist row (`open` + `eligible`/`potentially_eligible` + `verified`/`partially_verified`), distinguishing general research assessments cleanly,
+    - `Eligibility Analysis` & `Sources & Verification` completeness while keeping structural workbook integrity distinct from task-completion failures, and
+    - Clean `partially_completed` termination with preserved `VerificationReport` and downloadable workbook when bounded research & replanning exhausts without finding remaining verified open matches.
+  - Added deterministic Cases A–E regressions in `tests/unit/scholarship/completion-requirements.test.ts` (`6/6` passing).
+- **Verified Production Integration & Security:**
+  - Verified clean detached Git worktree build independent of uncommitted local files (`3038a0a`), full unit (`31` files / `155` tests), evaluation (`11/11`), all `9` Supabase integration suites, Playwright E2E (`11/11`), 36 responsive/a11y checks across `1440×900`, `1280×800`, `768×1024`, `390×844`, and live Vercel production (`https://dynamic-agent-studio.vercel.app`) runs for both custom **Course Research Assistant** (`completed`) and **Scholarship Discovery Agent** (`partially_completed`).
+  - Full integration matrix, defect register, T01–T10 / Basic-vs-Dynamic tables, security results, and Checkpoint 15 real-user validation plan recorded in [docs/INTEGRATION_TEST_REPORT.md](INTEGRATION_TEST_REPORT.md).
 
 ---
 
