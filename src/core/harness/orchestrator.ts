@@ -44,6 +44,7 @@ import type {
   AdvanceResult,
   AgentDefinition,
   AgentOrchestrator,
+  BudgetLimits,
   AuthorizedExecutionContext,
   ExecutionStage,
   RunTaskState,
@@ -58,6 +59,20 @@ import { LoopDetector } from "@/core/intelligence/loop-detector";
 import { replanExecution } from "@/core/intelligence/replanner";
 import { analyzeTask } from "@/core/intelligence/task-analyzer";
 import { AdaptiveRecoveryEngine } from "@/core/recovery/engine";
+import {
+  COMPACT_SYNTHESIS_MAX_OUTPUT_TOKENS,
+  decideTruncationRecovery,
+  isOutputTruncationError,
+} from "@/core/recovery/output-truncation";
+import {
+  buildCompactSynthesisRequest,
+  buildRecoveredScholarshipWorkbook,
+  compactScholarshipSynthesisSchema,
+  computeRecoveryWorkbookInvocationId,
+  summarizeRecoverableEvidence,
+} from "@/core/scholarship/recovery-workbook";
+import { enforceAuthoritativeGenericSpreadsheet } from "@/core/verification/generic-spreadsheet-authority";
+import { checkBudgetForTool } from "@/core/resources/basic-budget";
 import { clampBudgetLimits } from "@/core/resources/basic-budget";
 import { ResourceGovernor } from "@/core/resources/governor";
 import {
@@ -96,7 +111,10 @@ import {
   normalizeScholarshipSpreadsheetArguments,
 } from "@/core/scholarship/workbook-builder";
 import { parseSavedStudentProfile } from "@/templates/scholarship-discovery/profile-schema";
-import { genericSpreadsheetInputSchema } from "@/tools/schemas";
+import {
+  generateSpreadsheetInputSchema,
+  genericSpreadsheetInputSchema,
+} from "@/tools/schemas";
 import { buildAuthoritativeTerminalSummary } from "@/core/verification/objective-verifier";
 import type { ApprovalRecord } from "@/types/approval";
 import { AIGateway, createDefaultAIGateway } from "@/providers/gateway";
@@ -105,10 +123,11 @@ import {
   type AgentDecision,
   zodSchemaToProviderJsonSchema,
 } from "@/providers/schemas";
-import type { AIUsageMetadata } from "@/providers/types";
+import type { AIResponse, AIUsageMetadata } from "@/providers/types";
 import { ToolGateway } from "@/tools/gateway";
 import { createDefaultToolGateway } from "@/tools/index";
-import type { RunRecord, RunStatus } from "@/types/run";
+import type { RunRecord, RunStatus, RunStepRecord } from "@/types/run";
+import type { EvidenceRecord } from "@/types/evidence";
 
 const MAX_STORED_OBSERVATIONS = 20;
 
@@ -137,6 +156,7 @@ function createInitialTaskState(): RunTaskState {
     consecutiveNoProgressSteps: 0,
     consecutiveCompletionRejections: 0,
     contextCompactionCount: 0,
+    truncationRecoveryAttempts: 0,
     lastActualInputTokens: null,
     replanCount: 0,
     pendingReplan: null,
@@ -192,6 +212,10 @@ function parseTaskState(raw: unknown): RunTaskState {
     contextCompactionCount:
       typeof rec.contextCompactionCount === "number"
         ? rec.contextCompactionCount
+        : 0,
+    truncationRecoveryAttempts:
+      typeof rec.truncationRecoveryAttempts === "number"
+        ? rec.truncationRecoveryAttempts
         : 0,
     lastActualInputTokens:
       typeof rec.lastActualInputTokens === "number"
@@ -1914,18 +1938,44 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
       );
 
       const tokensBeforeDecision = usage.totalTokens;
-      const decisionResponse = await this.aiGateway.generateStructured<AgentDecision>({
-        modelId: definition.modelConfig.modelId,
-        systemInstruction,
-        input: userPrompt,
-        schema: agentDecisionSchema,
-        schemaName: "agent_decision",
-        temperature: definition.modelConfig.temperature ?? 0.1,
-        maxOutputTokens: definition.modelConfig.maxOutputTokens ?? 2048,
-        timeoutMs: 45_000,
-        abortSignal: context.abortSignal,
-        retryPolicy: { maxRetries: 1, retryOnInvalidOutput: true },
-      });
+      let decisionResponse: AIResponse<AgentDecision>;
+      try {
+        decisionResponse = await this.aiGateway.generateStructured<AgentDecision>({
+          modelId: definition.modelConfig.modelId,
+          systemInstruction,
+          input: userPrompt,
+          schema: agentDecisionSchema,
+          schemaName: "agent_decision",
+          temperature: definition.modelConfig.temperature ?? 0.1,
+          maxOutputTokens: definition.modelConfig.maxOutputTokens ?? 2048,
+          timeoutMs: 45_000,
+          abortSignal: context.abortSignal,
+          retryPolicy: { maxRetries: 1, retryOnInvalidOutput: true },
+        });
+      } catch (decisionError) {
+        // A truncated structured response is never repaired or executed. Attempt
+        // at most one bounded compact synthesis, then a deterministic deliverable.
+        const recovered = await this.recoverFromTruncatedSynthesis({
+          error: decisionError,
+          runId,
+          ownerId: context.ownerId,
+          definition,
+          run,
+          limits,
+          usage,
+          taskState: workingTaskState,
+          activeConfig,
+          evidence: evidenceRecords,
+          committedSteps,
+          leaseToken,
+          events,
+          abortSignal: context.abortSignal,
+        });
+        if (recovered) {
+          return recovered;
+        }
+        throw decisionError;
+      }
 
       usage = addModelUsage(
         usage,
@@ -2446,6 +2496,27 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
       );
 
       let resolvedDecision = decision;
+      if (
+        definition.templateId !== "scholarship-discovery" &&
+        resolvedDecision.toolName === "generate_spreadsheet"
+      ) {
+        // Trusted code owns verification wording on research workbooks. Model
+        // labels never confer authoritative evidence status.
+        const proposed = generateSpreadsheetInputSchema.safeParse(
+          resolvedDecision.arguments
+        );
+        if (proposed.success) {
+          resolvedDecision = {
+            ...resolvedDecision,
+            arguments: enforceAuthoritativeGenericSpreadsheet({
+              input: proposed.data,
+              evidence: evidenceRecords,
+              runId,
+            }) as unknown as Record<string, unknown>,
+          } as typeof resolvedDecision;
+        }
+      }
+
       if (
         definition.templateId === "scholarship-discovery" &&
         resolvedDecision.toolName === "generate_spreadsheet"
@@ -3741,6 +3812,307 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
         );
       }
     }
+  }
+
+  /**
+   * Bounded recovery after provider output-token exhaustion (CP18/CP19).
+   *
+   * 1. One compact corrective synthesis request inside the existing budget.
+   * 2. Deterministic workbook construction from validated findings/evidence.
+   * 3. Honest terminal status from the persisted verification report.
+   * Returns null when recovery is not permitted, letting the normal failure
+   * path classify the error instead.
+   */
+  private async recoverFromTruncatedSynthesis(params: {
+    error: unknown;
+    runId: string;
+    ownerId: string;
+    definition: AgentDefinition;
+    run: RunRecord;
+    limits: BudgetLimits;
+    usage: UsageCounters;
+    taskState: RunTaskState;
+    activeConfig: RuntimeHarnessConfig | null;
+    evidence: readonly EvidenceRecord[];
+    committedSteps: readonly RunStepRecord[];
+    leaseToken: string;
+    events: readonly PendingRunEvent[];
+    abortSignal?: AbortSignal;
+  }): Promise<AdvanceResult | null> {
+    if (!isOutputTruncationError(params.error)) {
+      return null;
+    }
+    // The deterministic builder in this release supports the scholarship
+    // workbook contract only; other formats keep their existing failure path.
+    if (params.definition.templateId !== "scholarship-discovery") {
+      return null;
+    }
+    if (!params.definition.enabledTools.includes("generate_spreadsheet")) {
+      return null;
+    }
+
+    const attemptsUsed = params.taskState.truncationRecoveryAttempts ?? 0;
+    const recoverable = summarizeRecoverableEvidence(params.evidence, params.runId);
+    const budgetVerdict = this.resourceGovernor.evaluateRunLimits({
+      baseLimits: params.limits,
+      usage: params.usage,
+      plannedModelAttempts: 1,
+    });
+    const gate = decideTruncationRecovery({
+      attemptsUsed,
+      hasUsableEvidence: recoverable.usable,
+      hasRemainingModelBudget: budgetVerdict.allowed,
+      artifactGenerationAuthorized: true,
+    });
+    if (!gate.allowed) {
+      return null;
+    }
+
+    const events: PendingRunEvent[] = [...params.events];
+    events.push(
+      buildRunEvent("model_responded", gate.reason, {
+        truncationRecovery: true,
+        attemptsUsed,
+      })
+    );
+
+    let usage: UsageCounters = params.usage;
+    let synthesis: Awaited<ReturnType<typeof compactScholarshipSynthesisSchema.parse>> | null = null;
+    const operationKey = `${params.runId}-truncation-recovery-${attemptsUsed + 1}`;
+    let operationId: string | null = null;
+
+    try {
+      const reserve = await this.resourceGovernor.reserveOperation({
+        client: this.client,
+        request: {
+          runId: params.runId,
+          ownerId: params.ownerId,
+          leaseToken: params.leaseToken,
+          stepSequence: usage.stepsExecuted + 1,
+          operationKey,
+          operationType: "model_decision",
+          reserveModelAttempts: 1,
+        },
+      });
+      if (!reserve.reserved) {
+        return null;
+      }
+      operationId = reserve.operation?.id ?? null;
+
+      const request = buildCompactSynthesisRequest({
+        userRequest: params.run.user_request,
+        evidence: params.evidence,
+        runId: params.runId,
+      });
+      try {
+        const response = await this.aiGateway.generateStructured({
+          modelId: params.definition.modelConfig.modelId,
+          systemInstruction: request.systemInstruction,
+          input: request.input,
+          schema: compactScholarshipSynthesisSchema,
+          schemaName: "compact_scholarship_synthesis",
+          temperature: 0.1,
+          maxOutputTokens: COMPACT_SYNTHESIS_MAX_OUTPUT_TOKENS,
+          timeoutMs: 30_000,
+          abortSignal: params.abortSignal,
+          retryPolicy: { maxRetries: 0, retryOnInvalidOutput: false },
+        });
+        usage = addModelUsage(usage, response.usage, response.attemptCount);
+        synthesis = response.data;
+        if (operationId) {
+          await this.resourceGovernor.reconcileOperation({
+            client: this.client,
+            operationId,
+            ownerId: params.ownerId,
+            status: "succeeded",
+            tokensDelta: (response.usage?.totalTokens ?? 0),
+          });
+        }
+        events.push(
+          buildRunEvent(
+            "model_responded",
+            synthesis.outcome === "candidates"
+              ? `Compact synthesis recovered ${synthesis.candidates.length} candidate record(s).`
+              : "Compact synthesis reported insufficient verified evidence."
+          )
+        );
+      } catch (compactError) {
+        if (operationId) {
+          await this.resourceGovernor
+            .reconcileOperation({
+              client: this.client,
+              operationId,
+              ownerId: params.ownerId,
+              status: "failed",
+              failureInfo: {
+                code: "COMPACT_SYNTHESIS_FAILED",
+                message: "Compact corrective synthesis did not return a usable response.",
+              },
+            })
+            .catch(() => {});
+        }
+        events.push(
+          buildRunEvent(
+            "model_responded",
+            `Compact corrective synthesis did not produce valid findings (${compactError instanceof Error ? compactError.message.slice(0, 120) : "unknown error"}); continuing with deterministic fallback.`
+          )
+        );
+      }
+    } catch {
+      return null;
+    }
+
+    const profileParse = parseSavedStudentProfile(
+      params.definition.knowledgeContext.studentProfile
+    );
+    const built = buildRecoveredScholarshipWorkbook({
+      evidence: params.evidence,
+      runId: params.runId,
+      profile: profileParse.success ? profileParse.data : null,
+      synthesis,
+    });
+
+    const toolBudget = checkBudgetForTool(
+      params.limits,
+      usage,
+      "generate_spreadsheet"
+    );
+    if (!toolBudget.allowed) {
+      return null;
+    }
+
+    const invocationId = computeRecoveryWorkbookInvocationId(params.runId);
+    const toolResult = await this.toolGateway.execute(
+      "generate_spreadsheet",
+      built.input,
+      {
+        ownerId: params.ownerId,
+        runId: params.runId,
+        agentConfig: {
+          agentId: params.definition.id,
+          enabledTools: params.definition.enabledTools,
+          permissions: params.definition.permissions as unknown as Record<string, unknown>,
+          instructions: params.definition.instructions,
+          knowledgeContext: params.definition.knowledgeContext,
+          runSnapshot: {
+            id: params.definition.id,
+            instructions: params.definition.instructions,
+            knowledge_context: params.definition.knowledgeContext,
+          },
+        },
+        currentStage: "executing",
+        invocationId,
+        idempotencyKey: invocationId,
+        abortSignal: params.abortSignal,
+      }
+    );
+
+    if (toolResult.status !== "success") {
+      return null;
+    }
+
+    usage = {
+      ...usage,
+      stepsExecuted: usage.stepsExecuted + 1,
+      logicalToolCalls: usage.logicalToolCalls + 1,
+      toolAttempts: usage.toolAttempts + toolResult.attemptCount,
+      recoveryOperationsUsed: (usage.recoveryOperationsUsed ?? 0) + 1,
+    };
+
+    const artifactId =
+      toolResult.data && typeof toolResult.data === "object"
+        ? ((toolResult.data as Record<string, unknown>).artifactId as string | undefined) ?? null
+        : null;
+
+    const nextTaskState: RunTaskState = {
+      ...params.taskState,
+      truncationRecoveryAttempts: attemptsUsed + 1,
+      observations: [
+        ...params.taskState.observations,
+        {
+          stepSequence: usage.stepsExecuted,
+          actionName: "generate_spreadsheet",
+          status: "completed" as const,
+          summary: `Deterministic fallback workbook generated after model output truncation (${built.findingCount} verified finding(s), ${built.recordCount} validated candidate record(s)).`,
+          ...(artifactId ? { artifactId } : {}),
+        },
+      ].slice(-MAX_STORED_OBSERVATIONS),
+      generatedArtifactIds: artifactId
+        ? [...params.taskState.generatedArtifactIds, artifactId]
+        : params.taskState.generatedArtifactIds,
+    };
+
+    const artifacts = await this.artifactStorage.listArtifactsForRun(
+      params.ownerId,
+      params.runId
+    );
+    const verification = await evaluateCompletionWithVerification({
+      ownerId: params.ownerId,
+      runId: params.runId,
+      definition: params.definition,
+      taskState: nextTaskState,
+      steps: params.committedSteps,
+      evidence: params.evidence,
+      artifacts,
+      artifactStorage: this.artifactStorage,
+      userRequest: params.run.user_request,
+      proposedSummary: synthesis?.summary ?? "",
+    });
+    events.push(...verification.events);
+
+    const terminalStatus: RunStatus = verification.passed
+      ? "completed"
+      : "partially_completed";
+    const summary = buildAuthoritativeTerminalSummary({
+      proposedSummary: synthesis?.summary ?? "",
+      terminalStatus,
+      objectiveEvaluation: verification.genericObjective,
+      artifactNames: artifacts.map((artifact) => artifact.file_name),
+    });
+
+    const terminalEvents: PendingRunEvent[] = [
+      ...events,
+      buildRunEvent(
+        terminalStatus === "completed" ? "run_completed" : "run_partially_completed",
+        summary,
+        {
+          verificationStatus: verification.report.status,
+          counts: verification.report.counts,
+          truncationRecovery: true,
+        }
+      ),
+      buildRunEvent("checkpoint_saved", "Saved verified deterministic recovery checkpoint."),
+    ];
+
+    const cfgCommit = buildConfigCommitFields(params.activeConfig, params.run.harness_config);
+    const commitRes = await commitRunAdvanceForOwner(this.client, {
+      runId: params.runId,
+      ownerId: params.ownerId,
+      leaseToken: params.leaseToken,
+      nextStatus: terminalStatus,
+      nextStage: "finalizing",
+      usageCounters: usage as unknown as Record<string, unknown>,
+      totalSteps: usage.stepsExecuted,
+      totalTokens: usage.totalTokens,
+      totalToolCalls: usage.logicalToolCalls,
+      markCompleted: true,
+      events: terminalEvents,
+      harnessConfig: cfgCommit.harnessConfig,
+      harnessConfigVersion: cfgCommit.harnessConfigVersion,
+      verificationReport: verification.report as unknown as Record<string, unknown>,
+      checkpoint: {
+        completed_step_index: usage.stepsExecuted,
+        harness_config: cfgCommit.checkpointHarnessConfig,
+        task_state: nextTaskState as unknown as Record<string, unknown>,
+      },
+    });
+
+    return {
+      run: commitRes.run,
+      outcome: terminalStatus,
+      stepId: commitRes.stepId,
+      message: summary,
+    };
   }
 }
 

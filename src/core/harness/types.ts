@@ -158,6 +158,7 @@ export interface RunTaskState {
   consecutiveNoProgressSteps?: number;
   consecutiveCompletionRejections?: number;
   contextCompactionCount?: number;
+  truncationRecoveryAttempts?: number;
   lastActualInputTokens?: number | null;
   replanCount?: number;
   pendingReplan?: PendingReplanRequest | null;
