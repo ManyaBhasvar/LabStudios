@@ -87,6 +87,24 @@ export async function replanExecution(params: {
       ? "generate_spreadsheet"
       : "generate_report";
 
+  // Completion rejection already supplies server-verified gaps. Rewording a plan
+  // through another model call cannot repair those gaps. Use the existing plan
+  // contract to request one bounded corrective action instead.
+  if (taskState.lastCompletionRejectionReason && taskState.latestVerificationReport) {
+    const serializedIssues = JSON.stringify(taskState.latestVerificationReport.issues ?? []);
+    const needsResearch = /SOURCE|QUANTITY|MATCHES|DEADLINE|CLAIM|EVIDENCE/i.test(serializedIssues);
+    const correctiveTools: string[] = [];
+    if (needsResearch && allowedSet.has("web_search") && usage.searchesUsed < limits.maxSearches) correctiveTools.push("web_search");
+    if (needsResearch && allowedSet.has("read_webpage") && usage.webpageReadsUsed < limits.maxWebpageReads) correctiveTools.push("read_webpage");
+    if (allowedSet.has(deliverableTool)) correctiveTools.push(deliverableTool);
+    return {
+      revisedPlan: agentPlanSchema.parse({ objective: userRequest,
+        steps: [{ id: "completion_correction", title: `Resolve mandatory verification gaps: ${reason}`.slice(0, 200), expectedTools: correctiveTools }] }),
+      usedModel: false, usage: null, attemptCount: 0,
+      summary: "Revised remaining work directly from the server verification gaps; reassess only after corrective evidence or artifact work.",
+    };
+  }
+
   const canUseDeterministicRecovery =
     remainingSteps.length > 0 ||
     (blockedActionName === "web_search" &&
@@ -118,6 +136,7 @@ export async function replanExecution(params: {
           "You are the Adaptive Replanner for a bounded execution harness.",
           "Revise ONLY the unfinished execution steps to recover from blockers without repeating blocked actions.",
           "Preserve the original objective and only reference tools in availableToolNames.",
+          "NEVER weaken mandatory result quantities, source verification requirements, output formats, or eligibility criteria from originalObjective or successCriteria.",
         ].join(" "),
         input: JSON.stringify({
           originalObjective: userRequest,

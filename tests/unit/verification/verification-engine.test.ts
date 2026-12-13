@@ -418,15 +418,16 @@ describe("VerificationEngine, Evidence Ledger, Claims & Artifacts", () => {
       ],
     });
 
-    expect(report.status).toBe("verified");
+    expect(report.status).toBe("partially_verified");
     expect(report.counts.artifactsValidated).toBe(1);
-    expect(report.counts.criteriaFailed).toBe(0);
+    expect(report.counts.criteriaFailed).toBe(1);
+    expect(report.criteria.find((c) => c.criterionId === "custom_criterion_1")?.required).toBe(true);
     expect(report.counts.unsupportedClaims).toBe(0);
     // Natural language custom criterion honestly marked unverified instead of faking proof
     expect(
       report.criteria.find((c) => c.verificationMethod === "natural_language")?.status
     ).toBe("unverified");
-    expect(events.some((e) => e.event_type === "verification_completed")).toBe(true);
+    expect(events.some((e) => e.event_type === "verification_failed")).toBe(true);
     expect(events.some((e) => e.event_type === "artifact_verified")).toBe(true);
   });
 });

@@ -551,7 +551,8 @@ describe("Scholarship Discovery Agent DB & Storage Integration", () => {
         expect(wb.worksheets.map((ws) => ws.name)).toEqual([
           ...SCHOLARSHIP_WORKBOOK_SHEETS,
         ]);
-        expect(wb.worksheets[0].rowCount).toBe(5); // header + 4 deduped scholarships
+        expect(wb.worksheets[0].rowCount).toBe(6); // header + 4 deduped scholarships + sorting-only legend
+        expect(String(wb.worksheets[0].getRow(6).getCell(1).value)).toContain("not a probability");
       } finally {
         if (createdStorageRefs.length > 0) {
           await client.storage

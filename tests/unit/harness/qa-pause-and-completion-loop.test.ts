@@ -513,7 +513,7 @@ function seedCustomCourseAgent(store: QaInMemoryStore, ownerId: string): AgentDe
     enabledTools: ["web_search", "read_webpage", "generate_spreadsheet"],
     enabledSkills: ["web_research", "spreadsheet_generation"],
     outputFormat: { type: "spreadsheet" },
-    successCriteria: ["At least two reputable courses verified with spreadsheet workbook"],
+    successCriteria: ["At least two courses verified with spreadsheet workbook"],
     permissions: { allowDestructiveActions: false },
     resourceConfig: {
       maxSteps: 12,
@@ -618,8 +618,8 @@ describe("QA-01 Pause/Resume Settlement & QA-04 Bounded Completion Loop Regressi
                   sheets: [
                     {
                       name: "Courses",
-                      columns: ["Course", "Source URL"],
-                      rows: [["The Modern JavaScript Tutorial", "https://javascript.info/"]],
+                      columns: ["Course", "Source URL", "Cost", "Level", "Pacing"],
+                      rows: [["The Modern JavaScript Tutorial", "https://javascript.info/", "Free", "Beginner", "Self-paced"], ["JavaScript Practice Lab", "https://javascript.info/", "Free", "Beginner", "Self-paced"]],
                     },
                   ],
                 },
@@ -687,7 +687,7 @@ describe("QA-01 Pause/Resume Settlement & QA-04 Bounded Completion Loop Regressi
           results: [
             {
               url: "https://javascript.info/",
-              raw_content: "The Modern JavaScript Tutorial — free self-paced JS fundamentals.",
+              raw_content: "The Modern JavaScript Tutorial is free, beginner friendly and self-paced.\n\nJavaScript Practice Lab is free, beginner friendly and self-paced.",
             },
           ],
         }),
@@ -756,7 +756,7 @@ describe("QA-01 Pause/Resume Settlement & QA-04 Bounded Completion Loop Regressi
       finalRun = stepRes.run;
     }
 
-    expect(finalRun.status).toBe("completed");
+    expect(finalRun.status, JSON.stringify(finalRun.verification_report)).toBe("completed");
     expect(finalRun.total_tokens).toBeGreaterThanOrEqual(savedTokensAfterStep1);
     expect(store.run_steps.filter((s) => s.run_id === startedRun.id)).toHaveLength(3);
     expect(store.artifacts.some((a) => a.file_name === "js-courses.xlsx")).toBe(true);
@@ -941,6 +941,8 @@ describe("QA-01 Pause/Resume Settlement & QA-04 Bounded Completion Loop Regressi
     agent.templateId = SCHOLARSHIP_DISCOVERY_TEMPLATE_ID;
     agent.enabledTools = ["web_search", "read_webpage", "generate_spreadsheet"];
     store.agents[0].template_id = SCHOLARSHIP_DISCOVERY_TEMPLATE_ID;
+    store.agents[0].knowledge_context = { studentProfile: SYNTHETIC_GUJARAT_CLASS11_PROFILE };
+    store.agents[0].success_criteria = [];
 
     let decisionSeq = 0;
     let replanCount = 0;
@@ -952,7 +954,7 @@ describe("QA-01 Pause/Resume Settlement & QA-04 Bounded Completion Loop Regressi
           return { provider: "gemini", modelId: "gemini-3.5-flash-lite", data: "ok", finishReason: "stop", usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 }, durationMs: 2, requestId: "t", attemptCount: 1 } as AIResponse<string>;
         },
         async generateStructured<T>(req: StructuredAIRequest<T>): Promise<AIResponse<T>> {
-          if (req.schemaName === "execution_plan_revision") {
+          if (req.schemaName === "revised_execution_plan") {
             replanCount += 1;
           }
           let payload: unknown;
@@ -968,7 +970,7 @@ describe("QA-01 Pause/Resume Settlement & QA-04 Bounded Completion Loop Regressi
             };
           } else if (
             req.schemaName === "execution_plan" ||
-            req.schemaName === "execution_plan_revision"
+            req.schemaName === "revised_execution_plan"
           ) {
             payload = {
               objective: "Find two verified open scholarships",
@@ -1007,7 +1009,7 @@ describe("QA-01 Pause/Resume Settlement & QA-04 Bounded Completion Loop Regressi
               payload = {
                 type: "call_tool",
                 toolName: "generate_spreadsheet",
-                arguments: buildScholarshipWorkbookInput({ findings: findings.rankedFindings }),
+                arguments: { ...buildScholarshipWorkbookInput({ findings: findings.rankedFindings }), scholarshipRecords: [FIXTURE_1_OPEN_ELIGIBLE_OFFICIAL.record] },
                 summary: "Build 1-match scholarship workbook",
               };
             } else {
@@ -1085,11 +1087,15 @@ describe("QA-01 Pause/Resume Settlement & QA-04 Bounded Completion Loop Regressi
     expect(latest.status).toBe("partially_completed");
     // Unchanged-evidence guard: at most 1 replan & at most 3 completion checks instead of 5+ wasted cycles
     expect(replanCount).toBeLessThanOrEqual(1);
+    expect(store.run_events.filter((event) => event.run_id === run.id && event.event_type === "plan_revised")).toHaveLength(1);
     const completionRejectedCount = store.run_events.filter(
       (e) => e.run_id === run.id && e.event_type === "completion_rejected"
     ).length;
-    expect(completionRejectedCount).toBeLessThanOrEqual(3);
-    expect(modelDecisionCalls).toBeLessThanOrEqual(7);
+    expect(completionRejectedCount).toBe(2);
+    expect(modelDecisionCalls).toBe(5);
+    expect(latest.usage_counters.modelCalls).toBe(7);
+    expect(store.run_steps.filter((step) => step.run_id === run.id && step.status === "completed")).toHaveLength(3);
+    console.info("[round2-completion-metrics]", JSON.stringify({ completionRejectedCount, replanCount, modelDecisionCalls, toolCalls: latest.total_tool_calls, modelCalls: latest.usage_counters.modelCalls }));
     expect(store.artifacts.some((a) => a.file_name === SCHOLARSHIP_WORKBOOK_FILENAME)).toBe(true);
     expect(latest.verification_report).not.toBeNull();
   });

@@ -3,6 +3,10 @@ import type { PrivateArtifactStorageService } from "@/lib/artifacts/storage";
 import { MAX_REPORT_BYTES, MAX_SPREADSHEET_BYTES } from "@/tools/schemas";
 import type { ArtifactRecord } from "@/types/artifact";
 import type { ArtifactVerificationResult } from "@/core/verification/schemas";
+import type {
+  ExtractedArtifactContent,
+  ExtractedArtifactTable,
+} from "@/core/verification/objective-verifier";
 
 const FORMULA_INJECTION_CELL_RE = /^[=+\-@]/;
 
@@ -25,6 +29,7 @@ export async function verifyGeneratedArtifact(params: {
   requiredSheetName?: string;
   requiredColumns?: readonly string[];
   minDataRows?: number;
+  onContentExtracted?: (content: ExtractedArtifactContent) => void;
 }): Promise<ArtifactVerificationResult> {
   const {
     artifact,
@@ -34,6 +39,7 @@ export async function verifyGeneratedArtifact(params: {
     requiredSheetName,
     requiredColumns = [],
     minDataRows = 1,
+    onContentExtracted,
   } = params;
 
   const issues: string[] = [];
@@ -126,6 +132,40 @@ export async function verifyGeneratedArtifact(params: {
       const columnsFound: string[] = [];
       let totalDataRows = 0;
       let formulaInjectionSafe = true;
+      const extractedTables: ExtractedArtifactTable[] = [];
+
+      for (const ws of wb.worksheets) {
+        const wsHeaders: string[] = [];
+        const wsHeaderRow = ws.getRow(1);
+        const colMax = Math.max(wsHeaderRow.cellCount, ws.columnCount || 0);
+        for (let c = 1; c <= colMax; c += 1) {
+          wsHeaders.push(cellValueToString(wsHeaderRow.getCell(c).value).trim());
+        }
+        const trimmedHeaders = [...wsHeaders];
+        while (
+          trimmedHeaders.length > 0 &&
+          trimmedHeaders[trimmedHeaders.length - 1] === ""
+        ) {
+          trimmedHeaders.pop();
+        }
+        const wsRows: string[][] = [];
+        for (let r = 2; r <= ws.rowCount; r += 1) {
+          const row = ws.getRow(r);
+          const cells: string[] = [];
+          const rowColCount = Math.max(trimmedHeaders.length, row.cellCount);
+          for (let c = 1; c <= rowColCount; c += 1) {
+            cells.push(cellValueToString(row.getCell(c).value).trim());
+          }
+          if (cells.some((val) => val.length > 0)) {
+            wsRows.push(cells);
+          }
+        }
+        extractedTables.push({
+          sheetName: ws.name,
+          headers: trimmedHeaders,
+          rows: wsRows,
+        });
+      }
 
       if (targetSheet) {
         const headerRow = targetSheet.getRow(1);
@@ -180,6 +220,13 @@ export async function verifyGeneratedArtifact(params: {
       }
 
       const structuralValid = issues.length === 0;
+      onContentExtracted?.({
+        artifactId: artifact.id,
+        filename: artifact.file_name,
+        fileFormat: artifact.file_format,
+        tables: extractedTables,
+        markdownText: null,
+      });
       return {
         artifactId: artifact.id,
         filename: artifact.file_name,
@@ -225,6 +272,13 @@ export async function verifyGeneratedArtifact(params: {
   }
 
   const structuralValid = issues.length === 0;
+  onContentExtracted?.({
+    artifactId: artifact.id,
+    filename: artifact.file_name,
+    fileFormat: artifact.file_format,
+    tables: [],
+    markdownText: text,
+  });
   return {
     artifactId: artifact.id,
     filename: artifact.file_name,

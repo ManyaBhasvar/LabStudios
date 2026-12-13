@@ -136,6 +136,15 @@ export const studentProfileSchema = z
 export type StudentProfile = z.infer<typeof studentProfileSchema>;
 export type StudentProfileInput = z.input<typeof studentProfileSchema>;
 
+/** Decode the existing knowledge representation without converting missing
+ * numeric data to zero or inventing a profile. */
+export function parseSavedStudentProfile(raw: unknown) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return studentProfileSchema.safeParse(raw);
+  const normalized = Object.fromEntries(Object.entries(raw).map(([key, value]) =>
+    [key, value === "unknown" || value === "not_provided" ? null : value]));
+  return studentProfileSchema.safeParse(normalized);
+}
+
 /**
  * Clearly labelled fictional demonstration profile.
  * This is synthetic demonstration data and does not represent a real person.

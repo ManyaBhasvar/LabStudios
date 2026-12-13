@@ -167,7 +167,7 @@ describe("CoreAgentOrchestrator Supabase integration", () => {
                   {
                     url: "https://developer.mozilla.org/en-US/docs/Learn_web_development/Core/Scripting",
                     raw_content:
-                      "JavaScript first steps and building blocks module for beginners, completely free and open access.",
+                      "MDN Learn JavaScript provides first steps and building blocks for beginners, completely free and open access.",
                   },
                 ],
                 failed_results: [],
@@ -271,7 +271,7 @@ describe("CoreAgentOrchestrator Supabase integration", () => {
         const run = await orchestrator.startRun({
           ownerId: ownerA,
           agentId: agent.id,
-          userRequest: "Find one reliable free beginner JavaScript course and save an Excel comparison.",
+          userRequest: "Find one free beginner JavaScript course and save an Excel comparison.",
         });
 
         // Verify immutable snapshot preservation when agent is edited after startRun

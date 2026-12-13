@@ -1,5 +1,6 @@
 import net from "node:net";
 import { z } from "zod";
+import { extractedScholarshipSchema } from "@/core/scholarship/schemas";
 
 export const MAX_SEARCH_RESULTS = 10;
 export const MAX_EXTRACTED_CONTENT_CHARS = 20_000;
@@ -236,6 +237,7 @@ export const spreadsheetWorksheetSchema = z
 export const generateSpreadsheetInputSchema = z
   .object({
     filename: z.string().trim().min(1).max(120).default("workbook.xlsx"),
+    scholarshipRecords: z.array(extractedScholarshipSchema).max(5).optional(),
     sheets: z
       .array(spreadsheetWorksheetSchema)
       .min(1)

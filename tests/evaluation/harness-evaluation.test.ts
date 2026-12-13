@@ -977,6 +977,9 @@ describe("Controlled Harness Evaluation: Basic (A) vs Dynamic (B)", () => {
       runControlledScenario({
         mode,
         userRequest: "Find one beginner course and summarize it.",
+        webpageFetch: async () => new Response(JSON.stringify({ results: [{
+          url: "https://example.org/course-a", raw_content: "Course A is a beginner JavaScript course.",
+        }] }), { status: 200 }),
         decideNext: ({ stepNum }) => {
           if (stepNum === 1) {
             return {
@@ -987,13 +990,16 @@ describe("Controlled Harness Evaluation: Basic (A) vs Dynamic (B)", () => {
             };
           }
           if (stepNum === 2) {
+            return { type: "call_tool", toolName: "read_webpage", arguments: { url: "https://example.org/course-a" }, summary: "Retrieve source for Course A" };
+          }
+          if (stepNum === 3) {
             return {
               type: "call_tool",
               toolName: "generate_report",
               arguments: {
                 filename: "simple.md",
                 title: "Simple Course Report",
-                sections: [{ heading: "Overview", content: "Found Course A." }],
+                sections: [{ heading: "Course A", content: "Beginner course. Source: https://example.org/course-a" }],
               },
               summary: "Create report",
             };
@@ -1022,7 +1028,7 @@ describe("Controlled Harness Evaluation: Basic (A) vs Dynamic (B)", () => {
     const runNoise = (mode: "basic" | "dynamic") =>
       runControlledScenario({
         mode,
-        userRequest: "Extract free beginner tracks across three sources and write report.",
+        userRequest: "Read the three background pages and write a short report.",
         agentOverrides: {
           resource_config: {
             maxSteps: 10,

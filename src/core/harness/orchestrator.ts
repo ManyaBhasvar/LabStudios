@@ -1,5 +1,5 @@
 import "server-only";
-import { createHash } from "node:crypto";
+import { computeCompletionProgressFingerprint } from "@/core/verification/completion-progress";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { PrivateArtifactStorageService } from "@/lib/artifacts/storage";
 import { getAgentForOwner } from "@/lib/database/agents";
@@ -91,6 +91,9 @@ import {
 } from "@/core/telemetry/resource-events";
 import { buildPolicyViolationBlockedEvent } from "@/core/telemetry/safety-events";
 import { evaluateCompletionWithVerification } from "@/core/verification/completion-verifier";
+import { evaluateScholarshipWorkbookProposal } from "@/core/scholarship/workbook-builder";
+import { parseSavedStudentProfile } from "@/templates/scholarship-discovery/profile-schema";
+import { buildAuthoritativeTerminalSummary } from "@/core/verification/objective-verifier";
 import type { ApprovalRecord } from "@/types/approval";
 import { AIGateway, createDefaultAIGateway } from "@/providers/gateway";
 import {
@@ -222,31 +225,6 @@ function parseTaskState(raw: unknown): RunTaskState {
           }
         : null,
   };
-}
-
-/**
- * Computes a deterministic verification-state fingerprint incorporating retrieved
- * evidence, ready artifacts, user clarifications, and normalized blocking issues.
- * Excludes timestamps and harness configuration versions so non-evidence updates
- * cannot masquerade as meaningful progress between completion retries.
- */
-function computeVerificationStateFingerprint(params: {
-  evidenceRecords: readonly { id: string; source_url: string | null; verification_method: string }[];
-  artifacts: readonly { id: string; status: string; file_size: number; file_format: string }[];
-  userInputsCount: number;
-  blockingReasons: readonly string[];
-}): string {
-  const canonical = {
-    evidence: params.evidenceRecords
-      .map((e) => `${e.id}:${e.source_url ?? ""}:${e.verification_method}`)
-      .sort(),
-    artifacts: params.artifacts
-      .map((a) => `${a.id}:${a.status}:${a.file_size}:${a.file_format}`)
-      .sort(),
-    userInputsCount: params.userInputsCount,
-    reasons: [...params.blockingReasons].map((r) => r.trim()).sort(),
-  };
-  return createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
 }
 
 function buildConfigCommitFields(
@@ -2103,6 +2081,7 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
           artifacts: existingArtifacts,
           artifactStorage: this.artifactStorage,
           userRequest: run.user_request,
+          proposedSummary: decision.summary,
         });
 
         events.push(...verification.events);
@@ -2110,8 +2089,14 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
         const cfgCommit = buildConfigCommitFields(activeConfig, run.harness_config);
 
         if (verification.passed) {
+          const authoritativeSummary = buildAuthoritativeTerminalSummary({
+            proposedSummary: decision.summary,
+            terminalStatus: "completed",
+            objectiveEvaluation: verification.genericObjective,
+            artifactNames: existingArtifacts.map((a) => a.file_name),
+          });
           events.push(
-            buildRunEvent("run_completed", decision.summary, {
+            buildRunEvent("run_completed", authoritativeSummary, {
               verificationStatus: verification.report.status,
               counts: verification.report.counts,
             }),
@@ -2148,11 +2133,11 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
             run: res.run,
             outcome: "completed",
             stepId: null,
-            message: decision.summary,
+            message: authoritativeSummary,
           };
         }
 
-        // False or premature completion claim rejected -> record verification report and continue within budget.
+        // False or premature completion claim rejected -> record verification report and decide bounded repair vs immediate honest finalization.
         usage = {
           ...usage,
           stepsExecuted: usage.stepsExecuted + 1,
@@ -2160,11 +2145,10 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
         const rejectionReason = verification.reasons.join(" ");
         const nextRejectionCount =
           (workingTaskState.consecutiveCompletionRejections ?? 0) + 1;
-        const currentVerificationFp = computeVerificationStateFingerprint({
-          evidenceRecords,
-          artifacts: existingArtifacts,
-          userInputsCount: workingTaskState.userInputs.length,
-          blockingReasons: verification.reasons,
+        const currentVerificationFp = await computeCompletionProgressFingerprint({
+          ownerId: context.ownerId, runId, evidence: evidenceRecords,
+          artifacts: existingArtifacts, artifactStorage: this.artifactStorage,
+          userInputs: workingTaskState.userInputs,
         });
         const prevRejState = workingTaskState.lastCompletionRejectionState;
         const isSameVerificationState =
@@ -2180,8 +2164,8 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
           ...workingTaskState,
           latestVerificationReport: reportRecord,
           lastCompletionRejectionReason: verification.suggestedAdaptationHint
-            ? `${rejectionReason} (${verification.suggestedAdaptationHint})`
-            : rejectionReason,
+            ? `${rejectionReason} (${verification.suggestedAdaptationHint} Do NOT repeat finish without executing a corrective tool call that adds new evidence or repairs the deliverable.)`
+            : `${rejectionReason} (Do NOT repeat finish without executing a corrective tool call.)`,
           consecutiveCompletionRejections: nextRejectionCount,
           consecutiveNoProgressSteps:
             (workingTaskState.consecutiveNoProgressSteps ?? 0) + 1,
@@ -2210,6 +2194,42 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
           const compLoop = this.loopDetector.evaluateCompletionLoop({
             taskState: nextTaskState,
           });
+          const errorCodes = verification.report.issues
+            .filter((i) => i.severity === "error")
+            .map((i) => i.code);
+          const needsOnlyAdditionalResearchResults =
+            errorCodes.length > 0 &&
+            errorCodes.every(
+              (c) =>
+                c === "SCHOLARSHIP_OPEN_DEADLINE_UNVERIFIED" ||
+                c === "SCHOLARSHIP_INSUFFICIENT_OPEN_MATCHES" ||
+                c === "OBJECTIVE_QUANTITY_UNMET"
+            );
+          const needsWebpageExtraction = errorCodes.some(
+            (c) =>
+              c === "SCHOLARSHIP_NO_PRIMARY_WEBPAGE_READ" ||
+              c === "SCHOLARSHIP_UNRETRIEVED_PRIMARY_SOURCE" ||
+              c === "SCHOLARSHIP_UNRETRIEVED_URLS" ||
+              c === "OBJECTIVE_SOURCE_UNVERIFIED"
+          );
+          const searchAndReadExhausted =
+            usage.searchesUsed >= limits.maxSearches &&
+            usage.webpageReadsUsed >= limits.maxWebpageReads;
+          const webpageReadsExhausted =
+            usage.webpageReadsUsed >= limits.maxWebpageReads ||
+            !definition.enabledTools.includes("read_webpage");
+          const canAffordCorrectiveToolAndFinish =
+            usage.stepsExecuted + 2 <= limits.maxSteps &&
+            usage.modelCalls + 2 <= limits.maxModelCalls;
+
+          const noViableCorrectiveAction =
+            verification.report.criteria.some((criterion) => criterion.required && criterion.verificationMethod === "natural_language" && criterion.status !== "verified") ||
+            !canAffordCorrectiveToolAndFinish ||
+            (needsOnlyAdditionalResearchResults && searchAndReadExhausted) ||
+            (needsWebpageExtraction &&
+              errorCodes.every((c) => c.includes("WEBPAGE") || c.includes("SOURCE")) &&
+              webpageReadsExhausted);
+
           if (compLoop.isLoop || consecutiveUnchangedCount >= 2) {
             events.push(
               buildLoopDetectedEvent({
@@ -2217,111 +2237,108 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
                 actionName: "finish",
                 fingerprint: compLoop.fingerprint,
                 occurrences: Math.max(compLoop.occurrences, consecutiveUnchangedCount),
-                reason: compLoop.reason ?? "Repeated unsupported finish proposals with unchanged evidence.",
+                reason:
+                  compLoop.reason ??
+                  "Repeated unsupported finish proposals with unchanged evidence.",
               })
             );
+          }
 
-            const errorCodes = verification.report.issues
-              .filter((i) => i.severity === "error")
-              .map((i) => i.code);
-            const needsOnlyAdditionalSearchResults =
-              errorCodes.length > 0 &&
-              errorCodes.every(
-                (c) =>
-                  c === "SCHOLARSHIP_OPEN_DEADLINE_UNVERIFIED" ||
-                  c === "SCHOLARSHIP_INSUFFICIENT_OPEN_MATCHES"
-              );
-            const searchAndReadExhausted =
-              usage.searchesUsed >= limits.maxSearches &&
-              usage.webpageReadsUsed >= limits.maxWebpageReads;
+          const canAttemptBoundedReplan =
+            !noViableCorrectiveAction &&
+            !replanAttemptedForFingerprint &&
+            (consecutiveUnchangedCount < 2 || !existingArtifacts.some((artifact) => artifact.status === "ready")) &&
+            activeConfig.adaptationPolicy.replanningEnabled &&
+            (nextTaskState.replanCount ?? 0) <
+              activeConfig.adaptationPolicy.maxReplansPerRun;
 
-            const canAttemptBoundedReplan =
-              !replanAttemptedForFingerprint &&
-              activeConfig.adaptationPolicy.replanningEnabled &&
-              (nextTaskState.replanCount ?? 0) <
-                activeConfig.adaptationPolicy.maxReplansPerRun &&
-              !(needsOnlyAdditionalSearchResults && searchAndReadExhausted);
-
-            if (canAttemptBoundedReplan) {
-              replanAttemptedForFingerprint = true;
-              nextTaskState = {
-                ...nextTaskState,
-                lastCompletionRejectionState: {
-                  fingerprint: currentVerificationFp,
-                  consecutiveUnchangedCount,
-                  replanAttemptedForFingerprint: true,
-                },
-                pendingReplan: {
-                  trigger: "NO_MEANINGFUL_PROGRESS",
-                  reason: rejectionReason,
-                  requestedAt: new Date().toISOString(),
-                },
-              };
-              events.push(
-                buildReplanRequestedEvent({
-                  trigger: "NO_MEANINGFUL_PROGRESS",
-                  reason: rejectionReason,
-                })
-              );
-            } else {
-              const hasUsefulWork =
-                nextTaskState.generatedArtifactIds.length > 0 ||
-                nextTaskState.observations.some((o) => o.status === "completed");
-              const terminalStatus: RunStatus = hasUsefulWork
-                ? "partially_completed"
-                : "failed";
-              events.push(
-                buildRunEvent(
-                  terminalStatus === "partially_completed"
-                    ? "run_partially_completed"
-                    : "run_failed",
-                  `Run ended as ${terminalStatus}: ${rejectionReason}`
-                ),
-                buildRunEvent(
-                  "checkpoint_saved",
-                  "Saved terminal checkpoint after unchanged completion assessment."
-                )
-              );
-              const termRes = await commitRunAdvanceForOwner(this.client, {
-                runId,
-                ownerId: context.ownerId,
-                leaseToken,
-                nextStatus: terminalStatus,
-                nextStage: "finalizing",
-                usageCounters: usage as unknown as Record<string, unknown>,
-                totalSteps: usage.stepsExecuted,
-                totalTokens: usage.totalTokens,
-                totalToolCalls: usage.logicalToolCalls,
-                markCompleted: true,
-                errorInfo: {
-                  code: "UNRESOLVED_COMPLETION_REQUIREMENTS",
-                  message: rejectionReason,
-                },
-                events,
-                harnessConfig: cfgCommit.harnessConfig,
-                harnessConfigVersion: cfgCommit.harnessConfigVersion,
-                verificationReport: reportRecord,
-                checkpoint: {
-                  completed_step_index: usage.stepsExecuted,
-                  harness_config: cfgCommit.checkpointHarnessConfig,
-                  task_state: nextTaskState as unknown as Record<string, unknown>,
-                },
-              });
-              committed = true;
-              if (termRes.run.cancellation_requested) {
-                await clearRunCancellationFlagForOwner(
-                  this.client,
-                  context.ownerId,
-                  runId
-                );
-              }
-              return {
-                run: { ...termRes.run, cancellation_requested: false },
-                outcome: terminalStatus,
-                stepId: null,
+          if (canAttemptBoundedReplan) {
+            const shouldReplan = existingArtifacts.some((artifact) => artifact.status === "ready") || nextRejectionCount >= 2;
+            replanAttemptedForFingerprint = shouldReplan;
+            nextTaskState = {
+              ...nextTaskState,
+              lastCompletionRejectionState: {
+                fingerprint: currentVerificationFp,
+                consecutiveUnchangedCount,
+                replanAttemptedForFingerprint: shouldReplan,
+              },
+              pendingReplan: shouldReplan ? {
+                trigger: "NO_MEANINGFUL_PROGRESS",
+                reason: rejectionReason,
+                requestedAt: new Date().toISOString(),
+              } : null,
+            };
+            if (shouldReplan) events.push(
+              buildReplanRequestedEvent({
+                trigger: "NO_MEANINGFUL_PROGRESS",
+                reason: rejectionReason,
+              })
+            );
+          } else {
+            const hasUsefulWork =
+              nextTaskState.generatedArtifactIds.length > 0 ||
+              nextTaskState.observations.some((o) => o.status === "completed");
+            const terminalStatus: RunStatus = hasUsefulWork
+              ? "partially_completed"
+              : "failed";
+            const authoritativeTerminalMsg = buildAuthoritativeTerminalSummary({
+              proposedSummary: decision.summary,
+              terminalStatus,
+              objectiveEvaluation: verification.genericObjective,
+              blockingReasons: verification.reasons,
+              artifactNames: existingArtifacts.map((a) => a.file_name),
+            });
+            events.push(
+              buildRunEvent(
+                terminalStatus === "partially_completed"
+                  ? "run_partially_completed"
+                  : "run_failed",
+                authoritativeTerminalMsg
+              ),
+              buildRunEvent(
+                "checkpoint_saved",
+                "Saved terminal checkpoint after unchanged completion assessment."
+              )
+            );
+            const termRes = await commitRunAdvanceForOwner(this.client, {
+              runId,
+              ownerId: context.ownerId,
+              leaseToken,
+              nextStatus: terminalStatus,
+              nextStage: "finalizing",
+              usageCounters: usage as unknown as Record<string, unknown>,
+              totalSteps: usage.stepsExecuted,
+              totalTokens: usage.totalTokens,
+              totalToolCalls: usage.logicalToolCalls,
+              markCompleted: true,
+              errorInfo: {
+                code: "UNRESOLVED_COMPLETION_REQUIREMENTS",
                 message: rejectionReason,
-              };
+              },
+              events,
+              harnessConfig: cfgCommit.harnessConfig,
+              harnessConfigVersion: cfgCommit.harnessConfigVersion,
+              verificationReport: reportRecord,
+              checkpoint: {
+                completed_step_index: usage.stepsExecuted,
+                harness_config: cfgCommit.checkpointHarnessConfig,
+                task_state: nextTaskState as unknown as Record<string, unknown>,
+              },
+            });
+            committed = true;
+            if (termRes.run.cancellation_requested) {
+              await clearRunCancellationFlagForOwner(
+                this.client,
+                context.ownerId,
+                runId
+              );
             }
+            return {
+              run: { ...termRes.run, cancellation_requested: false },
+              outcome: terminalStatus,
+              stepId: null,
+              message: authoritativeTerminalMsg,
+            };
           }
         }
 
@@ -2500,6 +2517,15 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
             // Fall through cleanly to ToolGateway validation so invalid arguments are recorded honestly on the step.
           }
         }
+      }
+
+      if (definition.templateId === "scholarship-discovery" && resolvedDecision.toolName === "generate_spreadsheet" &&
+        toolRegistry.get("generate_spreadsheet").inputSchema.safeParse(resolvedDecision.arguments).success) {
+        const parsedProfile = parseSavedStudentProfile(definition.knowledgeContext.studentProfile);
+        const profile = parsedProfile.success ? parsedProfile.data : null;
+        resolvedDecision = { ...resolvedDecision, arguments: evaluateScholarshipWorkbookProposal({
+          arguments: resolvedDecision.arguments, profile, evidence: evidenceRecords, runId,
+        }) };
       }
 
       const actionFingerprint = computeActionFingerprint(

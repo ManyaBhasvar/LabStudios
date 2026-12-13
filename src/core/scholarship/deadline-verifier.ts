@@ -66,6 +66,14 @@ export function parseStrictScholarshipDate(input: {
   missingYear: boolean;
   reason?: string;
 } {
+  if (input.rawDeadline?.trim() && input.parsedIsoDate) {
+    const rawParsed = parseStrictScholarshipDate({ rawDeadline: input.rawDeadline });
+    if (rawParsed.missingYear || rawParsed.ambiguous) return rawParsed;
+    if (rawParsed.isoDate && rawParsed.isoDate !== input.parsedIsoDate.trim()) {
+      return { isoDate: null, ambiguous: true, missingYear: false,
+        reason: "Proposed ISO date conflicts with the explicit source deadline." };
+    }
+  }
   if (input.parsedIsoDate && /^\d{4}-\d{2}-\d{2}$/.test(input.parsedIsoDate.trim())) {
     const [y, m, d] = input.parsedIsoDate.trim().split("-").map(Number);
     const valid = buildValidIsoDate(y, m, d);

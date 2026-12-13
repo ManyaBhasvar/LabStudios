@@ -158,7 +158,7 @@ describe("Checkpoint 13 Integration — Interactive Approvals, Downloads & Run H
           enabled_tools: ["generate_report", "delete_artifact"],
           enabled_skills: [],
           output_format: { type: "markdown" },
-          success_criteria: ["Deliver or clean up disposable drafts safely."],
+          success_criteria: ["Generate a downloadable Markdown report."],
         });
         createdAgentIds.push(cleanupAgent.id);
 

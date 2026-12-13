@@ -72,16 +72,85 @@ function normalizeStreamTokens(stream: string): Set<string> {
   return tokens;
 }
 
+function isSchoolOnlyStudent(profile: StudentProfile): boolean {
+  const lvl = normalizeEducationLevel(profile.educationLevel);
+  return (
+    lvl === "middle_school" ||
+    lvl === "high_school" ||
+    lvl === "higher_secondary"
+  );
+}
+
+const POST_SECONDARY_ADMISSION_TOKENS = new Set([
+  "diploma",
+  "undergraduate",
+  "postgraduate",
+  "doctoral",
+  "degree",
+  "bachelor",
+  "bachelors",
+  "b.tech",
+  "b.sc",
+  "engineering",
+  "mbbs",
+  "bds",
+  "college",
+  "post_secondary",
+]);
+
 function evaluateEducationLevel(
   profile: StudentProfile,
   rules: ScholarshipEligibilityRules
 ): CriterionEvaluation {
+  const admittedReqs = rules.requiredAdmittedPrograms ?? [];
+  const completedReqs = rules.requiredCompletedLevels ?? [];
+  const schoolStudent = isSchoolOnlyStudent(profile);
+
+  // Explicit post-secondary admission requirement (e.g., 1st year Diploma / Degree after Class 12)
+  if (
+    schoolStudent &&
+    (admittedReqs.some((program) => POST_SECONDARY_ADMISSION_TOKENS.has(normalizeToken(program))) ||
+      completedReqs.some((c) => {
+        const nc = normalizeToken(c);
+        return (
+          (nc === "class_12" || nc === "class 12" || nc === "hsc" || nc === "12th") &&
+          schoolStudent
+        );
+      }))
+  ) {
+    const reqDesc =
+      admittedReqs.length > 0
+        ? `admission to [${admittedReqs.join(", ")}]`
+        : `completion of [${completedReqs.join(", ")}]`;
+    return {
+      criterionName: "Education Level",
+      status: "unmatched",
+      reason: `Student is a school student (${profile.educationLevel}${profile.academicYearOrClass ? ` / ${profile.academicYearOrClass}` : ""}) without confirmed post-secondary ${reqDesc} required by this scheme.`,
+    };
+  }
+
+  if (admittedReqs.length > 0 || completedReqs.length > 0) {
+    return { criterionName: "Education Level", status: "unknown",
+      reason: "Qualifying completed examination and actual admission have not been independently established by the saved profile." };
+  }
+
   if (rules.allowedEducationLevels.length === 0) {
     return {
       criterionName: "Education Level",
       status: "unknown",
       reason: "No explicit education-level restriction verified in extracted text.",
     };
+  }
+
+  const requiredClasses = rules.allowedEducationLevels.flatMap((level) => {
+    const match = level.match(/^(?:class|grade|standard)\s*([0-9]{1,2})$/i);
+    return match ? [Number(match[1])] : [];
+  });
+  const currentClass = profile.academicYearOrClass?.match(/(?:class|grade|standard)\s*([0-9]{1,2})/i);
+  if (requiredClasses.length > 0 && requiredClasses.length === rules.allowedEducationLevels.length &&
+    (!currentClass || !requiredClasses.includes(Number(currentClass[1])))) {
+    return { criterionName: "Education Level", status: currentClass ? "unmatched" : "unknown",
+      reason: "The current class does not establish the specifically required school year." };
   }
 
   const studentLevels = new Set<string>([
@@ -97,11 +166,28 @@ function evaluateEducationLevel(
   );
   const allowedRaw = rules.allowedEducationLevels.map(normalizeToken);
 
-  const isMatched =
+  const hasSchoolMatch =
     allowedNormalized.some((lvl) => studentLevels.has(lvl)) ||
     allowedRaw.some((raw) => studentLevels.has(raw));
+  const hasPostSecondaryTarget =
+    allowedNormalized.some((lvl) => POST_SECONDARY_ADMISSION_TOKENS.has(lvl)) ||
+    allowedRaw.some((raw) => POST_SECONDARY_ADMISSION_TOKENS.has(raw));
 
-  if (isMatched) {
+  // If secondary source ambiguously lists Class 11 alongside higher-education degree/diploma pathways without admission confirmation
+  if (
+    schoolStudent &&
+    hasSchoolMatch &&
+    hasPostSecondaryTarget &&
+    rules.unverifiedCriteriaNotes.some((n) => /admission|diploma|degree|pathway|conflict/i.test(n))
+  ) {
+    return {
+      criterionName: "Education Level",
+      status: "requires_review",
+      reason: `Student (${profile.academicYearOrClass ?? profile.educationLevel}) appears in mixed school/post-secondary criteria; qualifying admission pathway requires official verification.`,
+    };
+  }
+
+  if (hasSchoolMatch) {
     return {
       criterionName: "Education Level",
       status: "matched",
@@ -252,11 +338,6 @@ function evaluateStream(
   const studentStreams = new Set<string>();
   if (profile.streamOrMajor) {
     for (const tok of normalizeStreamTokens(profile.streamOrMajor)) {
-      studentStreams.add(tok);
-    }
-  }
-  if (profile.intendedFieldOfStudy) {
-    for (const tok of normalizeStreamTokens(profile.intendedFieldOfStudy)) {
       studentStreams.add(tok);
     }
   }
@@ -415,10 +496,6 @@ function evaluateClause(
       if (profile.streamOrMajor) {
         for (const t of normalizeStreamTokens(profile.streamOrMajor)) tokens.add(t);
       }
-      if (profile.intendedFieldOfStudy) {
-        for (const t of normalizeStreamTokens(profile.intendedFieldOfStudy))
-          tokens.add(t);
-      }
       if (tokens.size === 0) return "unknown";
       return expected.some((v) =>
         Array.from(normalizeStreamTokens(v)).some((t) => tokens.has(t))
@@ -438,19 +515,28 @@ function evaluateClause(
         : "unmatched";
     case "min_score": {
       if (!profile.academicScore) return "unknown";
-      const target = Number(clause.expectedValues[0]);
+      const rawExpected = clause.expectedValues.join(" ").trim();
+      const lowerExpected = rawExpected.toLowerCase();
+      // Respect score scale strictly (never treat percentage as percentile or CGPA)
+      const scaleMismatch =
+        /\bpercentile\b/i.test(lowerExpected) ||
+        (/\bpercentage\b|%/i.test(lowerExpected) &&
+          profile.academicScore.scale !== "percentage") ||
+        /\bcgpa\b/i.test(lowerExpected) ||
+        (/\bgpa\b/i.test(lowerExpected) &&
+          profile.academicScore.scale !== "gpa_4" &&
+          profile.academicScore.scale !== "gpa_10");
+      if (scaleMismatch) return "requires_review";
+      const numMatch = rawExpected.match(/(\d+(?:\.\d+)?)/);
+      const target = numMatch ? Number(numMatch[1]) : Number(clause.expectedValues[0]);
       if (!Number.isFinite(target)) return "requires_review";
       return profile.academicScore.value >= target ? "matched" : "unmatched";
     }
     case "income_cap": {
       if (!profile.householdIncome) return "unknown";
-      const cap = Number(clause.expectedValues[0]);
-      if (!Number.isFinite(cap)) return "requires_review";
-      const annual =
-        profile.householdIncome.period === "monthly"
-          ? profile.householdIncome.amount * 12
-          : profile.householdIncome.amount;
-      return annual <= cap ? "matched" : "unmatched";
+      // Free text clauses lack a typed currency and period. Use maxIncome for
+      // authoritative numeric comparisons instead of guessing these units.
+      return "requires_review";
     }
   }
 }
@@ -584,6 +670,12 @@ export function evaluateScholarshipEligibility(
       `Currency review (${profile.householdIncome?.currency ?? "unknown"} vs ${rules.maxIncome?.currency ?? "unknown"})`
     );
   }
+  const demographicReq = rules.requiredDemographicGroup?.trim() || null;
+  if (demographicReq) {
+    missingCriteria.push(
+      `Restricted demographic/group requirement (${demographicReq}) — not collected in privacy-safe student profile`
+    );
+  }
   for (const note of rules.unverifiedCriteriaNotes) {
     missingCriteria.push(note);
   }
@@ -593,8 +685,13 @@ export function evaluateScholarshipEligibility(
     overallStatus = "not_eligible";
   } else {
     const anyRequiresReviewOrUnknownIncome =
+      Boolean(demographicReq) ||
       academicScoreFit.status === "requires_review" ||
       financialNeedFit.status === "requires_review" ||
+      educationLevelFit.status === "requires_review" ||
+      educationLevelFit.status === "unknown" ||
+      rules.unverifiedCriteriaNotes.length > 0 ||
+      (rules.requiredStreams.length > 0 && streamFit.status === "unknown") ||
       (rules.maxIncome !== null && financialNeedFit.status === "unknown") ||
       (rules.minScore !== null && academicScoreFit.status === "unknown") ||
       (rules.requiredCitizenship.length > 0 &&

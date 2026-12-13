@@ -1121,10 +1121,13 @@ describe("CoreAgentOrchestrator", () => {
     agent.name = "Mutated Name";
     agent.instructions = "Mutated Instructions";
     agent.enabled_tools = ["web_search"];
+    agent.definition_version = 2;
 
     expect(run.status).toBe("pending");
     expect(run.agent_definition_snapshot.name).toBe("Original Name");
     expect(run.agent_definition_snapshot.instructions).toBe("Original Instructions");
+    expect(run.agent_definition_snapshot.definition_version).toBe(1);
+    expect((await orchestrator.getRun(run.id, OWNER_A)).agent_definition_snapshot.definition_version).toBe(1);
     expect(run.agent_definition_snapshot.enabled_tools).toEqual([
       "read_knowledge",
       "generate_report",
@@ -1493,7 +1496,7 @@ describe("CoreAgentOrchestrator", () => {
           filename: "js-report.md",
           title: "JS Course Guide",
           sections: [
-            { heading: "Summary", content: "Free beginner JS course verified." },
+            { heading: "JavaScript Beginner Course", content: "Level: Beginner. Source: https://example.org/js" },
           ],
         },
         summary: "Create final report",

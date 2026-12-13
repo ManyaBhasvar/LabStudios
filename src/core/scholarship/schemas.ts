@@ -3,6 +3,9 @@ import { SCORE_SCALES } from "@/templates/scholarship-discovery/profile-schema";
 
 export const SCHOLARSHIP_WORKBOOK_FILENAME = "scholarship-discovery-results.xlsx" as const;
 
+export const SCHOLARSHIP_RELEVANCE_RANK_LEGEND =
+  "Legend / Note: Relevance Rank (0-100) is a sorting and research-prioritization metric. It is not a probability of eligibility, award acceptance, or current application availability." as const;
+
 export const SCHOLARSHIP_WORKBOOK_SHEETS = [
   "Scholarship Shortlist",
   "Eligibility Analysis",
@@ -114,7 +117,7 @@ export const scholarshipEligibilityRulesSchema = z.object({
   minScore: z
     .object({
       value: z.number().finite().min(0).max(100),
-      scale: z.enum(SCORE_SCALES),
+      scale: z.enum([...SCORE_SCALES, "percentile", "cgpa"]),
     })
     .nullable()
     .default(null),
@@ -132,6 +135,10 @@ export const scholarshipEligibilityRulesSchema = z.object({
   requiredCitizenship: z.array(z.string().trim().min(1).max(80)).max(5).default([]),
   allowedStudyDestinations: z.array(z.string().trim().min(1).max(80)).max(5).default([]),
   conditionGroups: z.array(conditionGroupSchema).max(4).default([]),
+  requiredAdmittedPrograms: z.array(z.string().trim().min(1).max(80)).max(6).default([]),
+  requiredCompletedLevels: z.array(z.string().trim().min(1).max(80)).max(6).default([]),
+  requiredDemographicGroup: z.string().trim().max(80).nullable().default(null),
+  isFuturePipelineOnly: z.boolean().default(false),
   unverifiedCriteriaNotes: z.array(z.string().trim().min(1).max(200)).max(5).default([]),
 });
 

@@ -4,6 +4,7 @@ import {
   type VerifiedScholarshipFinding,
 } from "@/core/scholarship/schemas";
 import { classifyScholarshipSourceUrl } from "@/core/scholarship/source-verifier";
+import { buildScholarshipWorkbookInput } from "@/core/scholarship/workbook-builder";
 import type { PendingRunEvent } from "@/core/telemetry/events";
 import { buildRunEvent } from "@/core/telemetry/events";
 import { buildEvidenceLedger } from "@/core/verification/evidence-ledger";
@@ -12,6 +13,7 @@ import type {
   VerificationStatus,
 } from "@/core/verification/schemas";
 import type { PrivateArtifactStorageService } from "@/lib/artifacts/storage";
+import type { StudentProfile } from "@/templates/scholarship-discovery/profile-schema";
 import type { ArtifactRecord } from "@/types/artifact";
 import type { EvidenceRecord } from "@/types/evidence";
 
@@ -159,6 +161,7 @@ export async function verifyScholarshipDeliverable(params: {
   verifiedFindings?: readonly VerifiedScholarshipFinding[];
   userRequest?: string;
   successCriteria?: readonly string[];
+  studentProfile?: Partial<StudentProfile>;
 }): Promise<ScholarshipDeliverableVerificationResult> {
   const {
     ownerId,
@@ -170,6 +173,7 @@ export async function verifyScholarshipDeliverable(params: {
     verifiedFindings,
     userRequest,
     successCriteria,
+    studentProfile,
   } = params;
 
   const objectiveReqs = extractScholarshipObjectiveRequirements(
@@ -358,10 +362,27 @@ export async function verifyScholarshipDeliverable(params: {
     );
   };
 
-  // 1. Inspect Sources & Verification sheet first so shortlist verification can cross-check retrieved URLs/excerpts
+  // 1. Inspect Sources & Verification sheet first so shortlist & eligibility checks can cross-reference retrieved URLs/excerpts
+  const ledgerTextByUrl = new Map<string, string>();
+  for (const entry of ledger) {
+    if (entry.runId === runId && entry.sourceUrl) {
+      const canon = canonicalizeUrlSetEntry(entry.sourceUrl);
+      const text = `${entry.fullText ?? ""}\n${entry.excerpt ?? ""}`.trim();
+      if (text) {
+        ledgerTextByUrl.set(canon, `${ledgerTextByUrl.get(canon) ?? ""}\n${text}`);
+      }
+    }
+  }
+
   const sourceRowsByScholarship = new Map<
     string,
-    { hasRetrievedPrimary: boolean; hasExcerpt: boolean }
+    {
+      hasRetrievedPrimary: boolean;
+      hasOfficialRetrieved: boolean;
+      hasSecondaryOrUnverified: boolean;
+      hasExcerpt: boolean;
+      evidenceText: string;
+    }
   >();
   let realSourceRowsCount = 0;
   let sourceRowsWithEvidenceCount = 0;
@@ -415,15 +436,30 @@ export async function verifyScholarshipDeliverable(params: {
       const isFallbackSrcRow =
         !sName && isPlaceholderUrl(urlVal)
           ? true
-          : /\bno qualifying|\bchecked candidate source/i.test(sName) || isPlaceholderUrl(urlVal);
+          : /^(?:legend\b|note\b|summary\b)/i.test(sName) ||
+            /\bno qualifying|\bchecked candidate source/i.test(sName) ||
+            isPlaceholderUrl(urlVal);
 
       let inRetrieved = false;
+      let hasOfficialRet = false;
+      let combinedLedgerText = excerptVal;
       for (const candidateUrl of [researchUrlVal, officialUrlVal]) {
         if (!isPlaceholderUrl(candidateUrl)) {
           const normUrl = canonicalizeUrlSetEntry(candidateUrl);
           const urlRetrieved = retrievedPrimaryUrls.has(normUrl);
           if (urlRetrieved) {
             inRetrieved = true;
+            const cls = classifyScholarshipSourceUrl(candidateUrl);
+            if (
+              cls === "official_government" ||
+              cls === "official_institution" ||
+              cls === "foundation_or_provider"
+            ) {
+              hasOfficialRet = true;
+            }
+          }
+          if (ledgerTextByUrl.has(normUrl)) {
+            combinedLedgerText += `\n${ledgerTextByUrl.get(normUrl)}`;
           }
           if (!urlRetrieved && !discoveryUrls.has(normUrl)) {
             unretrievedUrlsFound.push(candidateUrl);
@@ -472,56 +508,62 @@ export async function verifyScholarshipDeliverable(params: {
         ) {
           sourceRowsWithEvidenceCount += 1;
         }
+        const primaryUrlClass = !isPlaceholderUrl(urlVal)
+          ? classifyScholarshipSourceUrl(urlVal)
+          : "unknown";
+        const rowIsSecondaryOrUnverified =
+          !hasOfficialRet &&
+          (primaryUrlClass === "secondary_aggregator" ||
+            srcClassVal.includes("secondary") ||
+            srcClassVal.includes("aggregator") ||
+            vStatus.startsWith("unverified") ||
+            vStatus.startsWith("retrieved secondary source"));
+
         if (sName) {
           const normName = normalizeHeader(sName);
           const prev = sourceRowsByScholarship.get(normName) ?? {
             hasRetrievedPrimary: false,
+            hasOfficialRetrieved: false,
+            hasSecondaryOrUnverified: false,
             hasExcerpt: false,
+            evidenceText: "",
           };
           sourceRowsByScholarship.set(normName, {
             hasRetrievedPrimary: prev.hasRetrievedPrimary || inRetrieved,
+            hasOfficialRetrieved: prev.hasOfficialRetrieved || hasOfficialRet,
+            hasSecondaryOrUnverified:
+              prev.hasSecondaryOrUnverified || rowIsSecondaryOrUnverified,
             hasExcerpt: prev.hasExcerpt || hasValidExcerpt,
+            evidenceText: `${prev.evidenceText}\n${combinedLedgerText}`.trim(),
           });
         }
       }
     }
   }
 
-  // 2. Inspect Eligibility Analysis sheet for populated eligibility dimensions
-  let realEligibilityRowsCount = 0;
-  let populatedEligibilityRowsCount = 0;
+  // 2. Inspect Scholarship Shortlist rows (excluding Legend/Notes rows) and cross-check Rank Legend
+  const shortlistAssessmentByScholarship = new Map<
+    string,
+    { overallElig: string; rowVerifyStatus: string; hasSecondarySource: boolean }
+  >();
+  let hasNumericRankRow = false;
+  let hasRelevanceRankLegend = false;
 
-  if (eligibilitySheet && eligibilitySheet.rowCount >= 2) {
-    const eligHeaders: string[] = [];
-    eligibilitySheet.getRow(1).eachCell((c) => eligHeaders.push(cellToString(c.value)));
-    const eligNameIdx = eligHeaders.findIndex((h) =>
-      normalizeHeader(h).includes("scholarship name")
-    );
-    const fitColIndices = eligHeaders
-      .map((h, i) => (normalizeHeader(h).includes("fit") ? i : -1))
-      .filter((i) => i >= 0);
-
-    for (let r = 2; r <= eligibilitySheet.rowCount; r += 1) {
-      const row = eligibilitySheet.getRow(r);
-      const eName = eligNameIdx >= 0 ? cellToString(row.getCell(eligNameIdx + 1).value) : "";
-      if (!eName) continue;
-      const isPlaceholderElig = /\bno qualifying/i.test(eName) || eName === "N/A";
-      if (isPlaceholderElig) continue;
-      realEligibilityRowsCount += 1;
-
-      const populatedFits = fitColIndices.filter((colIdx) => {
-        const val = cellToString(row.getCell(colIdx + 1).value);
-        return val.length > 0 && !/^(?:n\/a|none|missing)$/i.test(val);
-      }).length;
-
-      if (populatedFits >= 2) {
-        populatedEligibilityRowsCount += 1;
-      }
-    }
-  }
-
-  // 3. Inspect Scholarship Shortlist rows for evidence URLs, deadlines, eligibility, and verification status
   if (shortlistSheet) {
+    for (let r = 1; r <= shortlistSheet.rowCount; r += 1) {
+      shortlistSheet.getRow(r).eachCell((cell) => {
+        const text = cellToString(cell.value);
+        if (
+          /\brelevance\s*rank\b/i.test(text) &&
+          /\bnot\s+(?:a\s+)?(?:probability|eligibility|guaranteed|availability)|sorting\s+and\s+research[- ]prioritization/i.test(
+            text
+          )
+        ) {
+          hasRelevanceRankLegend = true;
+        }
+      });
+    }
+
     const headerCells: string[] = [];
     shortlistSheet.getRow(1).eachCell((c) => headerCells.push(cellToString(c.value)));
     const officialUrlColIdx = headerCells.findIndex((h) => {
@@ -542,8 +584,8 @@ export async function verifyScholarshipDeliverable(params: {
     const sourceClassColIdx = headerCells.findIndex((h) =>
       normalizeHeader(h).includes("source classification")
     );
-    const nameColIdx = headerCells.findIndex(
-      (h) => normalizeHeader(h).includes("scholarship name")
+    const nameColIdx = headerCells.findIndex((h) =>
+      normalizeHeader(h).includes("scholarship name")
     );
     const deadlineDateColIdx = headerCells.findIndex(
       (h) => normalizeHeader(h) === "application deadline"
@@ -564,6 +606,10 @@ export async function verifyScholarshipDeliverable(params: {
       const n = normalizeHeader(h);
       return n === "evidence status" || n === "verification status";
     });
+    const unresolvedCondColIdx = headerCells.findIndex((h) => {
+      const n = normalizeHeader(h);
+      return n.includes("missing") || n.includes("unresolved");
+    });
 
     if (shortlistSheet.rowCount < 2) {
       issues.push({
@@ -577,6 +623,10 @@ export async function verifyScholarshipDeliverable(params: {
         const row = shortlistSheet.getRow(r);
         const nameVal = nameColIdx >= 0 ? cellToString(row.getCell(nameColIdx + 1).value) : "";
         if (!nameVal) continue;
+
+        if (/^(?:legend\b|note\b|notes\b|summary\b|disclaimer\b)/i.test(nameVal)) {
+          continue;
+        }
         inspectedShortlistRows += 1;
 
         const isExplicitNoMatchRow =
@@ -603,6 +653,10 @@ export async function verifyScholarshipDeliverable(params: {
           const rowVerifyStatus =
             verificationStatusColIdx >= 0
               ? cellToString(row.getCell(verificationStatusColIdx + 1).value).toLowerCase()
+              : "";
+          const unresolvedCondVal =
+            unresolvedCondColIdx >= 0
+              ? cellToString(row.getCell(unresolvedCondColIdx + 1).value)
               : "";
 
           let rowUrlInRetrieved = false;
@@ -650,6 +704,8 @@ export async function verifyScholarshipDeliverable(params: {
             const rankVal = cellToString(row.getCell(relevanceRankColIdx + 1).value);
             if (/%/.test(rankVal)) {
               inventedPercentageFindings.push(`${nameVal} ("${rankVal}")`);
+            } else if (/^\d+(?:\.\d+)?$/.test(rankVal)) {
+              hasNumericRankRow = true;
             }
           }
 
@@ -669,6 +725,32 @@ export async function verifyScholarshipDeliverable(params: {
             overallEligColIdx >= 0
               ? cellToString(row.getCell(overallEligColIdx + 1).value).toLowerCase()
               : "";
+
+          const rowHasSecondaryOrUnverified =
+            Boolean(srcMeta?.hasSecondaryOrUnverified) ||
+            sourceClassVal.includes("secondary") ||
+            sourceClassVal.includes("aggregator") ||
+            rowVerifyStatus.startsWith("unverified") ||
+            rowVerifyStatus.startsWith("retrieved secondary source");
+
+          shortlistAssessmentByScholarship.set(normName, {
+            overallElig,
+            rowVerifyStatus,
+            hasSecondarySource: rowHasSecondaryOrUnverified,
+          });
+
+          if (
+            overallElig === "eligible" &&
+            (rowHasSecondaryOrUnverified ||
+              /\b(?:income|unknown|unverified|confirm)\b/i.test(unresolvedCondVal))
+          ) {
+            issues.push({
+              code: "SCHOLARSHIP_ELIGIBILITY_CONFLICT",
+              severity: "error",
+              message: `Scholarship "${nameVal}" claims confirmed "Eligible" despite unverified/secondary evidence or missing conditions.`,
+              targetId: latestWorkbookArtifact.id,
+            });
+          }
 
           const isRecommendedSuitable =
             overallElig === "eligible" ||
@@ -703,6 +785,183 @@ export async function verifyScholarshipDeliverable(params: {
           ) {
             verifiedOpenSuitableNames.add(normName);
           }
+        }
+      }
+    }
+  }
+
+  if (realScholarshipRowsCount > 0 && hasNumericRankRow && !hasRelevanceRankLegend) {
+    issues.push({
+      code: "SCHOLARSHIP_WORKBOOK_MISSING_RANK_EXPLANATION",
+      severity: "error",
+      message:
+        "Scholarship Shortlist contains Relevance Rank (0-100) values without a sorting-only explanation note clarifying it is not eligibility or award likelihood.",
+      targetId: latestWorkbookArtifact.id,
+    });
+  }
+
+  // 3. Inspect Eligibility Analysis sheet for populated dimensions + R2-02 / R2-05 correctness
+  let realEligibilityRowsCount = 0;
+  let populatedEligibilityRowsCount = 0;
+
+  if (eligibilitySheet && eligibilitySheet.rowCount >= 2) {
+    const eligHeaders: string[] = [];
+    eligibilitySheet.getRow(1).eachCell((c) => eligHeaders.push(cellToString(c.value)));
+    const eligNameIdx = eligHeaders.findIndex((h) =>
+      normalizeHeader(h).includes("scholarship name")
+    );
+    const eduFitIdx = eligHeaders.findIndex((h) =>
+      normalizeHeader(h).includes("education level fit")
+    );
+    const scoreFitIdx = eligHeaders.findIndex((h) =>
+      normalizeHeader(h).includes("academic score fit")
+    );
+    const finFitIdx = eligHeaders.findIndex((h) =>
+      normalizeHeader(h).includes("financial need fit")
+    );
+    const missingCriteriaIdx = eligHeaders.findIndex((h) =>
+      normalizeHeader(h).includes("missing")
+    );
+    const reasonsIdx = eligHeaders.findIndex((h) =>
+      normalizeHeader(h).includes("key matching")
+    );
+    const disqualIdx = eligHeaders.findIndex((h) =>
+      normalizeHeader(h).includes("disqualifying")
+    );
+    const fitColIndices = eligHeaders
+      .map((h, i) => (normalizeHeader(h).includes("fit") ? i : -1))
+      .filter((i) => i >= 0);
+
+    const profileIsSchool =
+      !studentProfile ||
+      studentProfile.educationLevel === "higher_secondary" ||
+      studentProfile.educationLevel === "high_school" ||
+      studentProfile.educationLevel === "middle_school" ||
+      /\b(?:class\s*1[012]|11th|12th|high\s*school)\b/i.test(
+        studentProfile.academicYearOrClass ?? ""
+      );
+    const profileScoreScale = studentProfile?.academicScore?.scale ?? "percentage";
+
+    for (let r = 2; r <= eligibilitySheet.rowCount; r += 1) {
+      const row = eligibilitySheet.getRow(r);
+      const eName = eligNameIdx >= 0 ? cellToString(row.getCell(eligNameIdx + 1).value) : "";
+      if (!eName) continue;
+      if (/^(?:legend\b|note\b|notes\b)/i.test(eName)) continue;
+      const isPlaceholderElig = /\bno qualifying/i.test(eName) || eName === "N/A";
+      if (isPlaceholderElig) continue;
+      realEligibilityRowsCount += 1;
+
+      const populatedFits = fitColIndices.filter((colIdx) => {
+        const val = cellToString(row.getCell(colIdx + 1).value);
+        return val.length > 0 && !/^(?:n\/a|none|missing)$/i.test(val);
+      }).length;
+
+      if (populatedFits >= 2) {
+        populatedEligibilityRowsCount += 1;
+      }
+
+      const normEName = normalizeHeader(eName);
+      const srcMeta = sourceRowsByScholarship.get(normEName);
+      const shortlistMeta = shortlistAssessmentByScholarship.get(normEName);
+      const isSecondaryOrUnverified =
+        Boolean(srcMeta?.hasSecondaryOrUnverified) ||
+        Boolean(shortlistMeta?.hasSecondarySource);
+
+      const eduFitVal = eduFitIdx >= 0 ? cellToString(row.getCell(eduFitIdx + 1).value) : "";
+      const scoreFitVal = scoreFitIdx >= 0 ? cellToString(row.getCell(scoreFitIdx + 1).value) : "";
+      const finFitVal = finFitIdx >= 0 ? cellToString(row.getCell(finFitIdx + 1).value) : "";
+      const missingVal = missingCriteriaIdx >= 0 ? cellToString(row.getCell(missingCriteriaIdx + 1).value) : "";
+      const matchingVal = reasonsIdx >= 0 ? cellToString(row.getCell(reasonsIdx + 1).value) : "";
+      const disqualVal = disqualIdx >= 0 ? cellToString(row.getCell(disqualIdx + 1).value) : "";
+
+      const relatedEvidenceText = srcMeta?.evidenceText ?? "";
+
+      // R2-05: Unverified secondary-only row asserting unqualified Fit/Satisfied
+      const claimsUnqualifiedFit = fitColIndices.some((idx) => {
+        const v = cellToString(row.getCell(idx + 1).value);
+        return (
+          /^(?:fit\b|matched\b|satisfied\b|yes\b)/i.test(v) &&
+          !/\b(?:unverified|secondary|requires?\s+review|unconfirmed)\b/i.test(v)
+        );
+      });
+      if (isSecondaryOrUnverified && claimsUnqualifiedFit) {
+        issues.push({
+          code: "SCHOLARSHIP_UNVERIFIED_ELIGIBILITY_CLAIM",
+          severity: "error",
+          message: `Eligibility Analysis for "${eName}" asserts confirmed Fit/Satisfied based on unverified or secondary-only source evidence.`,
+          targetId: latestWorkbookArtifact.id,
+        });
+      }
+
+      // R2-02: School student marked Fit when evidence requires post-secondary diploma/degree admission
+      const assertsSchoolFit =
+        /^(?:fit|matched|satisfied)/i.test(eduFitVal) &&
+        /\b(?:class\s*11|higher\s*secondary|school)/i.test(`${eduFitVal} ${matchingVal}`);
+      const evidenceRequiresPostSecondary =
+        /\b(?:admitted\s+to\s+(?:first[- ]year\s+)?(?:diploma|degree|engineering|medical|mbbs|bds|undergraduate)|diploma\s*(?:and|\/|or)\s*degree\s+courses?|after\s+(?:class\s*12|12th|hsc)|graduation,\s*engineering)\b/i.test(
+          relatedEvidenceText
+        );
+      const evidenceExplicitlyCoversClass11 = /\bclass\s*11\b|\bstandard\s*11\b/i.test(
+        relatedEvidenceText
+      ) && !evidenceRequiresPostSecondary;
+      if (
+        profileIsSchool &&
+        assertsSchoolFit &&
+        evidenceRequiresPostSecondary &&
+        !evidenceExplicitlyCoversClass11
+      ) {
+        issues.push({
+          code: "SCHOLARSHIP_EDUCATION_ADMISSION_MISMATCH",
+          severity: "error",
+          message: `Eligibility Analysis for "${eName}" marks Education Level Fit ("${eduFitVal}") for a school student despite post-secondary diploma/degree admission requirements in retrieved evidence.`,
+          targetId: latestWorkbookArtifact.id,
+        });
+      }
+
+      // R2-02: Percentile vs percentage scale confusion
+      const assertsScoreMatch = /^(?:fit|matched|satisfied)/i.test(scoreFitVal);
+      if (
+        assertsScoreMatch &&
+        profileScoreScale === "percentage" &&
+        /\bpercentile\b/i.test(relatedEvidenceText) &&
+        !/\brequires?\s+review|scale\s+mismatch|percentile\s+vs\s+percentage\b/i.test(
+          scoreFitVal
+        )
+      ) {
+        issues.push({
+          code: "SCHOLARSHIP_PERCENTILE_VS_PERCENTAGE_CONFUSION",
+          severity: "error",
+          message: `Eligibility Analysis for "${eName}" treats a percentage score as satisfying a percentile requirement ("${scoreFitVal}").`,
+          targetId: latestWorkbookArtifact.id,
+        });
+      }
+
+      // R2-05: Missing household income marked as Fit/Satisfied
+      if (
+        /^(?:fit|matched|satisfied|yes)\b/i.test(finFitVal) &&
+        (studentProfile?.householdIncome == null || /\bincome\b/i.test(missingVal))
+      ) {
+        issues.push({
+          code: "SCHOLARSHIP_FINANCIAL_CONFLICT",
+          severity: "error",
+          message: `Eligibility Analysis for "${eName}" marks Financial Need Fit despite missing/unknown household income.`,
+          targetId: latestWorkbookArtifact.id,
+        });
+      }
+
+      // R2-05: Unverified demographic/gender condition ignored in eligibility sheet
+      const demoMatch = relatedEvidenceText.match(
+        /\b(?:only\s+for\s+(?:girl|girls|female|women|sc|st|obc|minority|ews)|for\s+(?:girl|girls|female)\s+students?|girl\s+students?\s+only)\b/i
+      );
+      if (demoMatch) {
+        const combinedEligNotes = `${missingVal} ${disqualVal} ${finFitVal} ${eduFitVal}`.toLowerCase();
+        if (!/\b(?:girl|female|women|gender|demographic|category|sc|st|obc|minority|ews)\b/.test(combinedEligNotes)) {
+          issues.push({
+            code: "SCHOLARSHIP_UNVERIFIED_DEMOGRAPHIC_CONDITION",
+            severity: "error",
+            message: `Eligibility Analysis for "${eName}" omits demographic condition ("${demoMatch[0]}") from Missing / Unknown Criteria or review notes.`,
+            targetId: latestWorkbookArtifact.id,
+          });
         }
       }
     }
@@ -778,6 +1037,17 @@ export async function verifyScholarshipDeliverable(params: {
   }
 
   if (verifiedFindings) {
+    const expected = buildScholarshipWorkbookInput({ findings: verifiedFindings });
+    for (const sheet of expected.sheets) {
+      const actual = workbook.getWorksheet(sheet.name);
+      const differs = !actual || sheet.rows.some((row, index) => row.some((value, col) =>
+        // Retrieval timestamps are provenance metadata, not eligibility claims.
+        !(sheet.name === "Sources & Verification" && col === 4) &&
+        cellToString(actual.getRow(index + 2).getCell(col + 1).value) !== cellToString(value)
+      ));
+      if (differs) issues.push({ code: "SCHOLARSHIP_EVALUATED_CONTENT_MISMATCH", severity: "error",
+        message: `${sheet.name} contradicts the trusted evaluated scholarship findings.`, targetId: latestWorkbookArtifact.id });
+    }
     for (const finding of verifiedFindings) {
       if (finding.source.verificationStatus === "contradicted") {
         issues.push({

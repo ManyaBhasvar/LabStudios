@@ -135,6 +135,9 @@ describe("Checkpoint 07 Recovery & Resource Governance Supabase Integration", ()
           },
         },
         spreadsheetGenerator: { storageFactory: () => storage },
+        webpageReader: { env: { TAVILY_API_KEY: "tvly-fixture-key" }, fetchFn: async () => new Response(JSON.stringify({
+          results: [{ url: "https://www.typescriptlang.org/docs/handbook/intro.html", raw_content: "TypeScript Handbook is beginner documentation." }],
+        }), { status: 200 }) },
         reportGenerator: { storageFactory: () => storage },
       });
 
@@ -153,17 +156,24 @@ describe("Checkpoint 07 Recovery & Resource Governance Supabase Integration", ()
         },
         {
           type: "call_tool",
+          toolName: "read_webpage",
+          arguments: { url: "https://www.typescriptlang.org/docs/handbook/intro.html" },
+          summary: "Retrieve the source backing the workbook record after recovery.",
+        },
+        {
+          type: "call_tool",
           toolName: "generate_spreadsheet",
           arguments: {
             filename: "ts-courses.xlsx",
             sheets: [
               {
                 name: "Courses",
-                columns: ["Title", "URL"],
+                columns: ["Title", "URL", "Level"],
                 rows: [
                   [
                     "TypeScript Handbook",
                     "https://www.typescriptlang.org/docs/handbook/intro.html",
+                    "Beginner",
                   ],
                 ],
               },
@@ -204,6 +214,7 @@ describe("Checkpoint 07 Recovery & Resource Governance Supabase Integration", ()
           enabled_tools: [
             "read_knowledge",
             "web_search",
+            "read_webpage",
             "generate_spreadsheet",
             "generate_report",
             "delete_artifact",

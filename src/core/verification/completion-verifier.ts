@@ -2,6 +2,11 @@ import { verifyScholarshipDeliverable } from "@/core/scholarship/verification-ad
 import { evaluateBasicCompletion } from "@/core/harness/completion";
 import type { AgentDefinition, RunTaskState } from "@/core/harness/types";
 import type { PendingRunEvent } from "@/core/telemetry/events";
+import type { StudentProfile } from "@/templates/scholarship-discovery/profile-schema";
+import { parseSavedStudentProfile } from "@/templates/scholarship-discovery/profile-schema";
+import { extractedScholarshipBatchSchema } from "@/core/scholarship/schemas";
+import { buildVerifiedScholarshipFindings } from "@/core/scholarship/workbook-builder";
+import type { GenericObjectiveEvaluationResult } from "@/core/verification/objective-verifier";
 import { VerificationEngine } from "@/core/verification/engine";
 import type {
   CompletionOutcomeStatus,
@@ -20,6 +25,7 @@ export interface CompletionVerificationResult {
   report: VerificationReport;
   events: PendingRunEvent[];
   suggestedAdaptationHint?: string;
+  genericObjective?: GenericObjectiveEvaluationResult | null;
 }
 
 export async function evaluateCompletionWithVerification(params: {
@@ -32,6 +38,7 @@ export async function evaluateCompletionWithVerification(params: {
   artifacts: readonly ArtifactRecord[];
   artifactStorage: PrivateArtifactStorageService;
   userRequest?: string;
+  proposedSummary?: string;
   claims?: readonly StructuredClaim[];
   expectedSheetName?: string;
   requiredColumns?: readonly string[];
@@ -47,6 +54,7 @@ export async function evaluateCompletionWithVerification(params: {
     artifacts,
     artifactStorage,
     userRequest,
+    proposedSummary,
     claims = [],
     expectedSheetName,
     requiredColumns,
@@ -61,7 +69,7 @@ export async function evaluateCompletionWithVerification(params: {
   });
 
   const verifier = new VerificationEngine();
-  const { report, events } = await verifier.verifyRunState({
+  const { report, events, genericObjective } = await verifier.verifyRunState({
     ownerId,
     runId,
     definition,
@@ -74,6 +82,8 @@ export async function evaluateCompletionWithVerification(params: {
     expectedSheetName,
     requiredColumns,
     minDataRows,
+    userRequest,
+    proposedSummary,
   });
 
   if (taskState.pendingQuestion) {
@@ -93,6 +103,9 @@ export async function evaluateCompletionWithVerification(params: {
 
   let adapterHint: string | undefined;
   if (definition.templateId === "scholarship-discovery") {
+    const rawProfile = (
+      definition.knowledgeContext as { studentProfile?: Partial<StudentProfile> }
+    )?.studentProfile;
     const scholarshipCheck = await verifyScholarshipDeliverable({
       ownerId,
       runId,
@@ -102,6 +115,15 @@ export async function evaluateCompletionWithVerification(params: {
       requirePrimaryWebpageRead: definition.enabledTools.includes("read_webpage"),
       userRequest,
       successCriteria: definition.successCriteria,
+      studentProfile: rawProfile,
+      verifiedFindings: (() => {
+        const profile = parseSavedStudentProfile(rawProfile);
+        const generation = [...steps].reverse().find((step) => step.status === "completed" && step.action_name === "generate_spreadsheet");
+        const records = extractedScholarshipBatchSchema.safeParse({ scholarships: generation?.input_payload?.scholarshipRecords });
+        return profile.success && records.success ? buildVerifiedScholarshipFindings({
+          extractedRecords: records.data.scholarships, profile: profile.data, evidence, runId,
+        }).rankedFindings : undefined;
+      })(),
     });
     events.push(...scholarshipCheck.events);
     const scholarshipErrors = scholarshipCheck.issues.filter(
@@ -156,12 +178,25 @@ export async function evaluateCompletionWithVerification(params: {
       reasons: [],
       report,
       events,
+      genericObjective,
     };
   }
 
   // Provide concrete adaptation hints so the Dynamic Harness can fix recoverable issues
   let suggestedAdaptationHint: string | undefined = adapterHint;
-  if (!suggestedAdaptationHint && report.issues.some((i) => i.code === "ARTIFACT_VERIFICATION_FAILED")) {
+  if (!suggestedAdaptationHint && report.issues.some((i) => i.code === "OBJECTIVE_QUANTITY_UNMET")) {
+    suggestedAdaptationHint =
+      "Research and retrieve primary source pages for additional distinct qualifying results meeting the objective count, then regenerate the deliverable workbook/report.";
+  } else if (!suggestedAdaptationHint && report.issues.some((i) => i.code === "OBJECTIVE_SOURCE_UNVERIFIED")) {
+    suggestedAdaptationHint =
+      "Use read_webpage on the official provider URLs for every listed result before regenerating the deliverable.";
+  } else if (!suggestedAdaptationHint && report.issues.some((i) => i.code === "OBJECTIVE_CONSTRAINT_VIOLATED")) {
+    suggestedAdaptationHint =
+      "Replace any item violating mandatory objective constraints (e.g., paid instead of free) and verify all required columns.";
+  } else if (!suggestedAdaptationHint && report.issues.some((i) => i.code === "SUMMARY_COUNT_MISMATCH")) {
+    suggestedAdaptationHint =
+      "Ensure completion summary claims match the actual verified entity count in the deliverable.";
+  } else if (!suggestedAdaptationHint && report.issues.some((i) => i.code === "ARTIFACT_VERIFICATION_FAILED")) {
     suggestedAdaptationHint =
       "Regenerate deliverable artifact ensuring valid file structure and required columns.";
   } else if (
@@ -185,5 +220,6 @@ export async function evaluateCompletionWithVerification(params: {
     report,
     events,
     suggestedAdaptationHint,
+    genericObjective,
   };
 }

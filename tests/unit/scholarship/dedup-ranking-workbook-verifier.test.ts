@@ -153,6 +153,9 @@ describe("Deduplication, Ranking, Source Authority, Workbook & Verifier", () => 
       ),
     ];
 
+    evidence.push(makeEvidenceRow(RUN_ID, FIXTURE_4_DISQUALIFIED_LEVEL.sourceUrl,
+      `${FIXTURE_4_DISQUALIFIED_LEVEL.name}. Open for first-year B.Tech undergraduate engineering students. Science students in India require 85% percentage. Deadline: 2026-10-15.`));
+
     const { rankedFindings, deduplicationStats } =
       buildVerifiedScholarshipFindings({
         extractedRecords: [

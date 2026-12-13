@@ -1,4 +1,5 @@
 import type { AgentDefinition, RunTaskState } from "@/core/harness/types";
+import type { GenericObjectiveEvaluationResult } from "@/core/verification/objective-verifier";
 import type {
   ArtifactVerificationResult,
   ClaimVerificationResult,
@@ -6,6 +7,7 @@ import type {
   SourceVerificationResult,
 } from "@/core/verification/schemas";
 import type { RunStepRecord } from "@/types/run";
+import { SCHOLARSHIP_DISCOVERY_SUCCESS_CRITERIA } from "@/templates/scholarship-discovery/success-criteria";
 
 export function evaluateSuccessCriteria(params: {
   definition: AgentDefinition;
@@ -17,6 +19,7 @@ export function evaluateSuccessCriteria(params: {
   expectedSheetName?: string;
   requiredColumns?: readonly string[];
   minDataRows?: number;
+  genericObjective?: GenericObjectiveEvaluationResult | null;
 }): CriterionEvaluationResult[] {
   const {
     definition,
@@ -28,6 +31,7 @@ export function evaluateSuccessCriteria(params: {
     expectedSheetName,
     requiredColumns = [],
     minDataRows = 1,
+    genericObjective = null,
   } = params;
 
   const criteria: CriterionEvaluationResult[] = [];
@@ -156,16 +160,39 @@ export function evaluateSuccessCriteria(params: {
     });
   }
 
-  // 6. Preserve arbitrary custom natural-language criteria honestly as requires_review / unverified
+  // 6. Merge deterministic generic objective & deliverable criteria when applicable
+  if (genericObjective) {
+    for (const c of genericObjective.criteria) {
+      criteria.push(c);
+    }
+  }
+
+  // 7. Preserve arbitrary custom natural-language criteria honestly as unverified (non-fabricated)
   definition.successCriteria.forEach((prose, idx) => {
+    // The existing domain adapter evaluates the built-in template contract.
+    if (definition.templateId === "scholarship-discovery" && SCHOLARSHIP_DISCOVERY_SUCCESS_CRITERIA.includes(prose)) return;
+    // Only a small, explicit grammar is covered by the deterministic gates.
+    // Unknown prose remains mandatory; matching a single familiar keyword must
+    // never waive the rest of a configured success criterion.
+    const deliverableOnly = /^(?:produce|provide|deliver|generate|create|output)\s+(?:a\s+)?(?:(?:downloadable|verified|valid|ready|final|comparison)\s+)*(?:(?:markdown|xlsx|excel|spreadsheet)\s+)*(?:report|file|spreadsheet|workbook|deliverable)(?:\s+(?:deliverable|as an? (?:xlsx|excel|markdown) artifact))?\.?$/i.test(prose.trim());
+    const preferenceOnly = /^(?:prefer|preferably|ideally|optional(?:ly)?)\b/i.test(prose.trim()) &&
+      !/\b(?:must|mandatory|required?|only include|exclude|without)\b/i.test(prose);
+    const supportedObjectiveCriterion = genericObjective && genericObjective.criteria.length > 0 &&
+      /^(?:find|compare|identify|include|provide|at least|exactly|up to)\b/i.test(prose.trim()) &&
+      !/\b(?:syllabus|accredited|reputable|accurate|comprehensive|best|guarantee|certificate|exclude|except|without)\b/i.test(prose) &&
+      !prose.replace(/\b(?:find|compare|identify|include|provide|at|least|exactly|up|to|one|two|three|four|five|distinct|different|verified|evidence|backed|supporting|official|primary|source|sources|course|courses|tool|tools|database|databases|result|results|free|beginner|friendly|self|paced|cost|pricing|with|and|in|excel|xlsx|spreadsheet|workbook|urls|url|links|pages|page|link|only|must|be|all|access|comparison|compared)\b|[\d\s.,:;()\-–]+/gi, "").trim();
+    const covered = deliverableOnly || Boolean(supportedObjectiveCriterion);
+    const corresponding = deliverableOnly ? criteria.filter((c) => c.criterionId.startsWith("required_artifact_"))
+      : genericObjective?.criteria ?? [];
+    const verified = covered && corresponding.length > 0 && corresponding.every((c) => c.status === "verified");
     criteria.push({
       criterionId: `custom_criterion_${idx + 1}`,
       description: prose,
-      required: false,
-      verificationMethod: "natural_language",
+      required: !preferenceOnly,
+      verificationMethod: covered ? "deterministic" : "natural_language",
       evidenceReferences: [],
-      status: "unverified",
-      reason:
+      status: verified ? "verified" : "unverified",
+      reason: verified ? "Satisfied by the authoritative deliverable and objective checks." :
         "Natural-language criterion cannot be proven solely by deterministic structural validation; manual confirmation recommended.",
     });
   });

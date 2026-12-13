@@ -126,3 +126,19 @@
 
 1. **Future Checkpoints Scope:** Full end-to-end user benchmarking and final hackathon submission materials remain deferred to subsequent checkpoints.
 2. **Unrelated Working-Tree Files Preserved:** Pre-existing uncommitted local files (`.env.example`, `components.json`, `src/lib/{client,middleware,server}.ts`) remain unstaged and untouched outside Checkpoint 13 commits.
+
+
+## Round 2 independent QA hardening — 13 December 2026 (in progress)
+
+The independent Round 2 evaluation supersedes the earlier claim of zero unresolved release blockers. The supplied workbook cells confirm the one-of-two generic false completion and unsupported scholarship eligibility assertions. Shared objective/artifact/evidence checks, authoritative summaries, runtime scholarship workbook evaluation, and content-based completion progress guards are being hardened. The current deterministic suite records 207/207 unit tests and 11/11 evaluations passing; live database/storage suites have passing reruns. Frontend navigation/version fixes await the UI instruction paths the user elected to supply; the pre-existing navigation guard draft still blocks lint. No corrected revision has been committed, pushed, deployed, or production-retested. Checkpoint 15 human validation remains incomplete and Checkpoint 16 has not started.
+
+See [the Round 2 working evaluation report](EVALUATION_REPORT.md) for exact cases, command results (including initial failures), preserved evidence hashes, loop metrics, and outstanding acceptance items. Earlier reports above remain historical records.
+
+
+## Release packaging approved — 13 December 2026
+
+The user subsequently requested committing and deploying the verified changes. This release packages the backend objective/evidence, summary, scholarship workbook, and completion-progress fixes. The unfinished navigation draft and historical-header presentation changes are excluded, together with unrelated environment/configuration/library files; R2-06/R2-08 presentation follow-ups remain open.
+
+A separate Git checkout was installed from the unchanged lockfile and validated independently of those excluded working-tree changes. The release checkout passes full ESLint, typecheck after Next.js generated its route types, 209 unit tests, 11 evaluations, and the production build. The additional cases cover a standalone mandatory free-access clause and a mandatory condition inside a criterion beginning with “Prefer”. The full Playwright suite passed 12/12 in 45.9 seconds against `next start` with two workers and a 60-second test-runner timeout. The preceding dev-server rerun was interrupted after repeated Google Fonts network timeouts; no application limits or assertions were relaxed. Earlier command failures above remain historical evidence.
+
+Selective staging contains 34 relevant source/test/documentation files, no dependency/lockfile changes, no credentials or private artifacts, and excludes all unfinished layout/navigation files. A credential-pattern scan found no matches. The original three QA evidence hashes remain unchanged. GitHub’s existing Vercel integration is the deployment mechanism; its status will be checked against the exact pushed commit. Full live production research workflows and Round 3 acceptance are separate from these release packaging checks and are not certified by this note.

@@ -13,6 +13,7 @@ import type { EvidenceRecord } from "@/types/evidence";
 const AGGREGATOR_HOSTS = [
   "buddy4study.com",
   "indiascholarships.in",
+  "digitalgujaratscholarships.com",
   "scholardost.com",
   "scholarshipsinindia.com",
   "citizennest.com",

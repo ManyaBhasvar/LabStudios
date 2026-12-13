@@ -12,6 +12,11 @@ import { verifyGeneratedArtifact } from "@/core/verification/artifact-verifier";
 import { verifyClaimsAgainstLedger } from "@/core/verification/claim-verifier";
 import { evaluateSuccessCriteria } from "@/core/verification/criteria-evaluator";
 import { buildEvidenceLedger } from "@/core/verification/evidence-ledger";
+import {
+  evaluateGenericObjectiveDeliverable,
+  type ExtractedArtifactContent,
+  type GenericObjectiveEvaluationResult,
+} from "@/core/verification/objective-verifier";
 import type {
   ArtifactVerificationResult,
   StructuredClaim,
@@ -38,11 +43,14 @@ export interface VerificationEngineInput {
   expectedSheetName?: string;
   requiredColumns?: readonly string[];
   minDataRows?: number;
+  userRequest?: string;
+  proposedSummary?: string;
 }
 
 export interface VerificationEngineOutput {
   report: VerificationReport;
   events: PendingRunEvent[];
+  genericObjective?: GenericObjectiveEvaluationResult | null;
 }
 
 export class VerificationEngine {
@@ -62,6 +70,8 @@ export class VerificationEngine {
       expectedSheetName,
       requiredColumns,
       minDataRows,
+      userRequest,
+      proposedSummary,
     } = input;
 
     const events: PendingRunEvent[] = [
@@ -89,28 +99,11 @@ export class VerificationEngine {
       }
     }
 
-    const claimResults = verifyClaimsAgainstLedger({
-      claims,
-      ledger,
-      authorizedRunId: runId,
-    });
-    for (const c of claimResults) {
-      events.push(
-        buildClaimVerificationEvent({
-          claimId: c.claimId,
-          subject: c.subject,
-          status: c.status,
-          evidenceId: c.evidenceId ?? undefined,
-          sourceUrl: c.sourceUrl,
-          reason: c.reasons.join(" "),
-        })
-      );
-    }
-
     const readyArtifacts = artifacts.filter(
       (a) => a.status === "ready" && a.owner_id === ownerId && a.run_id === runId
     );
     const artifactResults: ArtifactVerificationResult[] = [];
+    const extractedContents: ExtractedArtifactContent[] = [];
     for (const art of readyArtifacts) {
       const checked = await verifyGeneratedArtifact({
         artifact: art,
@@ -121,6 +114,7 @@ export class VerificationEngine {
         requiredSheetName: expectedSheetName,
         requiredColumns,
         minDataRows,
+        onContentExtracted: (content) => extractedContents.push(content),
       });
       artifactResults.push(checked);
       events.push(
@@ -137,6 +131,49 @@ export class VerificationEngine {
       );
     }
 
+    const isGenericRun = definition.templateId !== "scholarship-discovery";
+    const genericObjective = isGenericRun
+      ? evaluateGenericObjectiveDeliverable({
+          definition,
+          userRequest,
+          ledger,
+          artifactResults,
+          extractedContents,
+          claimResults: [],
+          proposedSummary,
+        })
+      : null;
+
+    const shouldAuditDerivedClaims =
+      claims.length === 0 &&
+      genericObjective !== null &&
+      genericObjective.derivedClaims.length > 0 &&
+      (genericObjective.requirements.requireRetrievedSources ||
+        genericObjective.requirements.minRequiredResults !== null ||
+        genericObjective.derivedClaims.some((c) => Boolean(c.sourceUrl)));
+
+    const effectiveClaims: StructuredClaim[] = shouldAuditDerivedClaims
+      ? genericObjective!.derivedClaims
+      : [...claims];
+
+    const claimResults = verifyClaimsAgainstLedger({
+      claims: effectiveClaims,
+      ledger,
+      authorizedRunId: runId,
+    });
+    for (const c of claimResults) {
+      events.push(
+        buildClaimVerificationEvent({
+          claimId: c.claimId,
+          subject: c.subject,
+          status: c.status,
+          evidenceId: c.evidenceId ?? undefined,
+          sourceUrl: c.sourceUrl,
+          reason: c.reasons.join(" "),
+        })
+      );
+    }
+
     const criteria = evaluateSuccessCriteria({
       definition,
       taskState,
@@ -147,6 +184,7 @@ export class VerificationEngine {
       expectedSheetName,
       requiredColumns,
       minDataRows,
+      genericObjective,
     });
 
     for (const cr of criteria.filter((c) => c.required || c.status === "verified")) {
@@ -179,6 +217,13 @@ export class VerificationEngine {
         message: cr.reason,
         targetId: cr.criterionId,
       });
+    }
+    if (genericObjective) {
+      for (const objIssue of genericObjective.issues) {
+        if (!issues.some((existing) => existing.code === objIssue.code && existing.message === objIssue.message)) {
+          issues.push(objIssue);
+        }
+      }
     }
     for (const cl of claimResults.filter(
       (c) => c.status === "unverified" || c.status === "contradicted"
@@ -245,6 +290,6 @@ export class VerificationEngine {
       })
     );
 
-    return { report, events };
+    return { report, events, genericObjective };
   }
 }
