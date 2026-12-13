@@ -234,6 +234,60 @@ export const spreadsheetWorksheetSchema = z
     }
   });
 
+export const genericSpreadsheetInputSchema = z
+  .object({
+    filename: z.string().trim().min(1).max(120).default("workbook.xlsx"),
+    sheets: z
+      .array(spreadsheetWorksheetSchema)
+      .min(1)
+      .max(MAX_SPREADSHEET_SHEETS),
+  })
+  .strict()
+  .superRefine((data, ctx) => {
+    const seen = new Set<string>();
+    for (let i = 0; i < data.sheets.length; i += 1) {
+      const normalized = data.sheets[i].name.toLowerCase();
+      if (seen.has(normalized)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["sheets", i, "name"],
+          message: `Duplicate worksheet name "${data.sheets[i].name}".`,
+        });
+      }
+      seen.add(normalized);
+    }
+  });
+
+/** Omit scholarship-only parameters when formatting spreadsheet tool hints for custom non-scholarship agents. */
+export function sanitizeToolParametersForAgent(
+  toolId: string,
+  parameters: Record<string, unknown>,
+  templateId: string | null | undefined
+): Record<string, unknown> {
+  if (
+    toolId !== "generate_spreadsheet" ||
+    templateId === "scholarship-discovery"
+  ) {
+    return parameters;
+  }
+  const props = parameters.properties;
+  if (
+    typeof props !== "object" ||
+    props === null ||
+    !("scholarshipRecords" in props)
+  ) {
+    return parameters;
+  }
+  return {
+    ...parameters,
+    properties: Object.fromEntries(
+      Object.entries(props as Record<string, unknown>).filter(
+        ([k]) => k !== "scholarshipRecords"
+      )
+    ),
+  };
+}
+
 export const generateSpreadsheetInputSchema = z
   .object({
     filename: z.string().trim().min(1).max(120).default("workbook.xlsx"),

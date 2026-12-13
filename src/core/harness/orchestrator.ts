@@ -93,6 +93,7 @@ import { buildPolicyViolationBlockedEvent } from "@/core/telemetry/safety-events
 import { evaluateCompletionWithVerification } from "@/core/verification/completion-verifier";
 import { evaluateScholarshipWorkbookProposal } from "@/core/scholarship/workbook-builder";
 import { parseSavedStudentProfile } from "@/templates/scholarship-discovery/profile-schema";
+import { genericSpreadsheetInputSchema } from "@/tools/schemas";
 import { buildAuthoritativeTerminalSummary } from "@/core/verification/objective-verifier";
 import type { ApprovalRecord } from "@/types/approval";
 import { AIGateway, createDefaultAIGateway } from "@/providers/gateway";
@@ -2459,8 +2460,25 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
           }).allowed
         ) {
           try {
+            const repairSchema =
+              targetTool.id === "generate_spreadsheet" &&
+              definition.templateId !== "scholarship-discovery"
+                ? genericSpreadsheetInputSchema
+                : targetTool.inputSchema;
+            const draftArgs =
+              targetTool.id === "generate_spreadsheet" &&
+              definition.templateId !== "scholarship-discovery" &&
+              typeof decision.arguments === "object" &&
+              decision.arguments !== null
+                ? Object.fromEntries(
+                    Object.entries(decision.arguments).filter(
+                      ([k]) => k !== "scholarshipRecords"
+                    )
+                  )
+                : decision.arguments;
+
             zodSchemaToProviderJsonSchema(
-              targetTool.inputSchema,
+              repairSchema,
               definition.modelConfig.provider,
               `tool-args-check-${targetTool.id}`
             );
@@ -2468,16 +2486,16 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
               await this.aiGateway.generateStructured({
                 modelId: definition.modelConfig.modelId,
                 systemInstruction:
-                  "Format strict JSON arguments matching the target tool's schema exactly using only verified facts from context and previous tool observations. Never invent URLs or facts.",
+                  "Format strict JSON arguments matching the target tool's schema exactly using only verified facts from context and previous tool observations. For spreadsheets, every sheet's rows field MUST be a 2D array of row arrays matching columns.length. Never invent URLs or facts.",
                 input: JSON.stringify({
                   toolId: targetTool.id,
                   toolDescription: targetTool.description,
                   userRequest: run.user_request,
                   proposedSummary: decision.summary,
-                  draftArguments: decision.arguments,
+                  draftArguments: draftArgs,
                   recentObservations: taskState.observations.slice(-6),
                 }),
-                schema: targetTool.inputSchema,
+                schema: repairSchema,
                 schemaName: `${targetTool.id}_arguments`,
                 temperature: 0.1,
                 maxOutputTokens: 2048,

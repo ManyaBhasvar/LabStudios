@@ -148,12 +148,15 @@ function normalizeJsonSchemaNode(node: unknown): unknown {
       continue;
     }
 
-    // Omit large array bounds (> 5) from Gemini's FSM responseJsonSchema to prevent
-    // "too many states for serving" 400 errors; Zod still enforces exact bounds locally.
-    if (key === "maxItems" && typeof value === "number" && value > 5) {
-      continue;
-    }
-    if (key === "minItems" && typeof value === "number" && value > 5) {
+    // Omit FSM-heavy array bounds and numeric min/max bounds from Gemini's
+    // responseJsonSchema to prevent "too many states for serving" 400 errors;
+    // Zod still enforces exact bounds locally.
+    if (
+      key === "maxItems" ||
+      key === "minItems" ||
+      key === "minimum" ||
+      key === "maximum"
+    ) {
       continue;
     }
 

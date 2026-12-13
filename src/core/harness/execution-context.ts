@@ -5,6 +5,7 @@ import type {
   RunTaskState,
   UsageCounters,
 } from "@/core/harness/types";
+import { sanitizeToolParametersForAgent } from "@/tools/schemas";
 import type { ToolMetadataDescriptor } from "@/tools/types";
 
 const MAX_CONTEXT_OBSERVATIONS = 8;
@@ -93,7 +94,11 @@ export function buildExecutionContextPrompt(params: {
       .map((t) => ({
         id: t.id,
         description: t.description,
-        parameters: t.inputJsonSchema,
+        parameters: sanitizeToolParametersForAgent(
+          t.id,
+          t.inputJsonSchema,
+          definition.templateId
+        ),
       })),
   };
 

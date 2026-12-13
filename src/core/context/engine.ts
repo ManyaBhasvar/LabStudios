@@ -17,6 +17,7 @@ import type {
 import { formatActiveSkillsForContext } from "@/core/skills/selector";
 import type { ContextHealthSummaryMetadata } from "@/core/telemetry/harness-events";
 import type { EvidenceRecord } from "@/types/evidence";
+import { sanitizeToolParametersForAgent } from "@/tools/schemas";
 import type { ToolMetadataDescriptor } from "@/tools/types";
 
 export interface AssembledContextResult {
@@ -119,7 +120,11 @@ export class AdaptiveContextEngine {
       activeTools: activeToolDescriptors.map((t) => ({
         id: t.id,
         description: t.description,
-        parameters: t.inputJsonSchema,
+        parameters: sanitizeToolParametersForAgent(
+          t.id,
+          t.inputJsonSchema,
+          definition.templateId
+        ),
       })),
     };
 

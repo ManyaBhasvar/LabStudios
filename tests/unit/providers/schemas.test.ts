@@ -6,6 +6,11 @@ import {
   validateAIRequestInput,
   zodSchemaToProviderJsonSchema,
 } from "@/providers/schemas";
+import {
+  generateSpreadsheetInputSchema,
+  genericSpreadsheetInputSchema,
+  sanitizeToolParametersForAgent,
+} from "@/tools/schemas";
 
 describe("provider schemas and decision contract", () => {
   it("validates valid AI request inputs and rejects missing prompt/messages", () => {
@@ -59,6 +64,37 @@ describe("provider schemas and decision contract", () => {
     expect(() => zodSchemaToProviderJsonSchema(unsupported)).toThrow(
       AIProviderError
     );
+  });
+
+  it("strips FSM-heavy bounds from nested spreadsheet JSON schemas and omits scholarshipRecords for custom agents", () => {
+    const fullSchema = zodSchemaToProviderJsonSchema(generateSpreadsheetInputSchema);
+    const fullSerialized = JSON.stringify(fullSchema);
+    expect(fullSerialized).not.toContain('"minItems"');
+    expect(fullSerialized).not.toContain('"maxItems"');
+    expect(fullSerialized).not.toContain('"minimum"');
+    expect(fullSerialized).not.toContain('"maximum"');
+
+    const genericSchema = zodSchemaToProviderJsonSchema(genericSpreadsheetInputSchema);
+    const genericProps = genericSchema.properties as Record<string, unknown>;
+    expect(genericProps.scholarshipRecords).toBeUndefined();
+
+    const customParams = sanitizeToolParametersForAgent(
+      "generate_spreadsheet",
+      fullSchema,
+      null
+    );
+    expect(
+      (customParams.properties as Record<string, unknown>).scholarshipRecords
+    ).toBeUndefined();
+
+    const scholarshipParams = sanitizeToolParametersForAgent(
+      "generate_spreadsheet",
+      fullSchema,
+      "scholarship-discovery"
+    );
+    expect(
+      (scholarshipParams.properties as Record<string, unknown>).scholarshipRecords
+    ).toBeDefined();
   });
 
   it("validates call_tool, ask_user, and finish agent decision contracts strictly", () => {
