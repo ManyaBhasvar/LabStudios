@@ -101,13 +101,6 @@ export default function HomePage() {
           })}
         </section>
 
-        <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4 text-xs text-muted-foreground">
-          <span>
-            {APP_IDENTITY.name} · Next.js App Router, TypeScript, Tailwind CSS,
-            and shadcn/ui.
-          </span>
-          <span className="font-mono">Shared Dynamic AI Harness</span>
-        </footer>
       </main>
     </div>
   );
