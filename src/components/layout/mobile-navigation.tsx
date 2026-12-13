@@ -1,9 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
 import { Menu, ShieldCheck, Terminal } from "lucide-react";
 import { SidebarNavList } from "@/components/layout/sidebar-nav-list";
+import { GuardedLink } from "@/components/layout/unsaved-navigation-context";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import {
@@ -64,13 +64,13 @@ export function MobileNavigation({ workspaceId }: { workspaceId: string | null }
                 <p className="font-mono text-muted-foreground tabular-nums">
                   ID: {formatShortWorkspaceId(workspaceId)}
                 </p>
-                <Link
+                <GuardedLink
                   href="/"
                   onClick={() => setOpen(false)}
                   className="pt-1 text-primary underline-offset-4 hover:underline"
                 >
                   Product Overview
-                </Link>
+                </GuardedLink>
               </div>
             </div>
           </div>

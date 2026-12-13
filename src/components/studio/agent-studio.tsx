@@ -1,10 +1,13 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { animate, createScope } from "animejs";
 import { AlertCircle, CheckCircle2, Sparkles } from "lucide-react";
+import {
+  GuardedLink,
+  useUnsavedNavigationGuard,
+} from "@/components/layout/unsaved-navigation-context";
 import { AgentIdentity } from "@/components/studio/agent-identity";
 import { AgentSummary } from "@/components/studio/agent-summary";
 import { InstructionsEditor } from "@/components/studio/instructions-editor";
@@ -158,6 +161,14 @@ export function AgentStudio({
   const isScholarshipTemplate =
     templateId === SCHOLARSHIP_DISCOVERY_TEMPLATE_ID;
   const isDirty = serializeDraft(draft) !== serializeDraft(savedBaseline);
+
+  useUnsavedNavigationGuard({
+    isDirty,
+    onRequestLeave: (targetHref) => {
+      setPendingLeaveTarget(targetHref);
+      setDiscardDialogOpen(true);
+    },
+  });
 
   useEffect(() => {
     if (!isDirty) return;
@@ -430,12 +441,12 @@ export function AgentStudio({
                 <span>{templateId}</span>
               </Badge>
             ) : null}
-            <Link
+            <GuardedLink
               href="/templates/scholarship-discovery"
               className={buttonVariants({ variant: "outline", size: "sm" })}
             >
               Scholarship Template
-            </Link>
+            </GuardedLink>
             {mode === "edit" && initialAgent?.id ? (
               <button
                 type="button"

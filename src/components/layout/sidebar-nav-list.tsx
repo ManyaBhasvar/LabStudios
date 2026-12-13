@@ -1,8 +1,8 @@
 "use client";
 
-import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { APP_NAVIGATION_GROUPS } from "@/components/layout/navigation";
+import { GuardedLink } from "@/components/layout/unsaved-navigation-context";
 import { cn } from "@/lib/utils";
 
 export function SidebarNavList({ onNavigate }: { onNavigate?: () => void }) {
@@ -22,7 +22,7 @@ export function SidebarNavList({ onNavigate }: { onNavigate?: () => void }) {
               const Icon = item.icon;
               return (
                 <li key={item.href}>
-                  <Link
+                  <GuardedLink
                     href={item.href}
                     onClick={onNavigate}
                     aria-current={isActive ? "page" : undefined}
@@ -41,7 +41,7 @@ export function SidebarNavList({ onNavigate }: { onNavigate?: () => void }) {
                       aria-hidden="true"
                     />
                     <span className="truncate">{item.label}</span>
-                  </Link>
+                  </GuardedLink>
                 </li>
               );
             })}

@@ -1,10 +1,10 @@
 "use client";
 
-import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { ShieldCheck } from "lucide-react";
 import { MobileNavigation } from "@/components/layout/mobile-navigation";
 import { resolveRouteMeta } from "@/components/layout/navigation";
+import { GuardedLink } from "@/components/layout/unsaved-navigation-context";
 import { Badge } from "@/components/ui/badge";
 import { formatShortWorkspaceId } from "@/lib/dashboard/formatters";
 
@@ -17,12 +17,12 @@ export function AppHeader({ workspaceId }: { workspaceId: string | null }) {
       <div className="flex min-w-0 items-center gap-3">
         <MobileNavigation workspaceId={workspaceId} />
         <div className="flex min-w-0 items-center gap-2 text-sm">
-          <Link
+          <GuardedLink
             href="/dashboard"
             className="hidden text-muted-foreground transition-colors hover:text-foreground sm:inline"
           >
             Workspace
-          </Link>
+          </GuardedLink>
           <span
             aria-hidden="true"
             className="hidden text-muted-foreground/60 sm:inline"

@@ -1,6 +1,6 @@
-import Link from "next/link";
 import { ShieldCheck, Terminal } from "lucide-react";
 import { SidebarNavList } from "@/components/layout/sidebar-nav-list";
+import { GuardedLink } from "@/components/layout/unsaved-navigation-context";
 import { Separator } from "@/components/ui/separator";
 import {
   Tooltip,
@@ -16,13 +16,13 @@ export function AppSidebar({ workspaceId }: { workspaceId: string | null }) {
       className="hidden lg:flex lg:w-60 lg:shrink-0 lg:flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground"
     >
       <div className="flex h-14 items-center border-b border-sidebar-border px-4">
-        <Link
+        <GuardedLink
           href="/"
           className="flex items-center gap-2 rounded-md text-sm font-semibold tracking-tight text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <Terminal className="size-4 shrink-0 text-primary-text" aria-hidden="true" />
           <span className="truncate">Agent Studio</span>
-        </Link>
+        </GuardedLink>
       </div>
 
       <SidebarNavList />

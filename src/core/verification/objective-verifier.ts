@@ -1008,7 +1008,9 @@ export function evaluateGenericObjectiveDeliverable(params: {
     const ok = inspectedEntities.length > 0 && allViolations.length === 0 && missingReqAttrs.length === 0;
     const reason = ok
       ? `All ${inspectedEntities.length} result(s) satisfy mandatory criteria (${requirements.mandatoryConstraints.map((c) => c.label).join("; ")}).`
-      : [...allViolations, ...missingReqAttrs].join("; ");
+      : inspectedEntities.length === 0
+        ? `No identifiable deliverable entities found to verify mandatory criteria (${requirements.mandatoryConstraints.map((c) => c.label).join("; ")}).`
+        : [...allViolations, ...missingReqAttrs].join("; ");
 
     criteria.push({
       criterionId: "objective_mandatory_constraints",

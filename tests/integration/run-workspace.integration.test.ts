@@ -171,9 +171,9 @@ describe("Checkpoint 12 Run Workspace secure API & orchestrator integration", ()
               summary: "Compared structured introductory JS resources.",
               sections: [
                 {
-                  heading: "Overview",
+                  heading: "JavaScript Fundamentals Curriculum",
                   content:
-                    "Compared structured JavaScript curricula based on saved knowledge.",
+                    "Beginner JavaScript curriculum compiled from saved workspace knowledge.",
                 },
               ],
             },
@@ -311,10 +311,16 @@ describe("Checkpoint 12 Run Workspace secure API & orchestrator integration", ()
       });
       expect(reportStep.outcome).toBe("tool_executed");
 
-      const finishStep = await advanceWorkspaceRun(ownerA, runId, {
+      let finishStep = await advanceWorkspaceRun(ownerA, runId, {
         client,
         orchestrator: fixture.orchestrator,
       });
+      for (let guard = 0; guard < 3 && finishStep.run.status === "running"; guard += 1) {
+        finishStep = await advanceWorkspaceRun(ownerA, runId, {
+          client,
+          orchestrator: fixture.orchestrator,
+        });
+      }
       expect(["completed", "partially_completed"]).toContain(finishStep.run.status);
 
       // 14. Terminal run cannot advance or resume

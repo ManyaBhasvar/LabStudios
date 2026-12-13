@@ -193,6 +193,7 @@ export function AgentWorkspace({
     <div className="flex flex-col gap-6">
       <WorkspaceHeader
         agent={initialData.agent}
+        selectedRun={selectedRun}
         runsCount={runs.length}
         hasSelectedRun={selectedRun !== null}
         onNewRun={handleNewRun}
