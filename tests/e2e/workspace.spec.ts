@@ -298,7 +298,7 @@ test.describe("Application layout, dashboard, navigation & workspace isolation",
       await expect(
         pageA
           .getByRole("region", { name: "Recent execution activity" })
-          .getByText(uniqueAgentName)
+          .getByRole("cell", { name: uniqueAgentName })
       ).toBeVisible();
       await expect(pageA.getByText("Completed").first()).toBeVisible();
       await expect(pageA.getByText("14.0s")).toBeVisible();

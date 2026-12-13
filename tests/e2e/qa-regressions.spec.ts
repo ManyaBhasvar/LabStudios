@@ -332,7 +332,9 @@ test.describe("Checkpoint 14 Live QA Regressions (QA-01 Pause/Resume & QA-03 His
 
       // Reload /history so the Run 2 row renders its Open Run link (or click directly after reload of /history)
       await page.reload();
-      const targetRowLink = page.locator(`a[href="/workspace/${agentId}?runId=${run2Id}"]`);
+      const targetRowLink = page
+        .locator(`a[href="/workspace/${agentId}?runId=${run2Id}"]`)
+        .filter({ hasText: "Open Run" });
       await expect(targetRowLink).toBeVisible({ timeout: 15_000 });
 
       // Click Open Run in the SAME browser tab (NO page.reload() afterwards!)

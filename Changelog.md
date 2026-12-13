@@ -65,3 +65,13 @@
   - Built `/history` (`src/app/(app)/history/`, `src/components/history/*`) with agent/status/search filters, pagination, immutable snapshot labels, and updated `APP_NAVIGATION_GROUPS` (`Activity → History`, `Build → Agent Studio`) + Dashboard `View History` / `Open Run` links.
 - **Accessibility & Responsive Refinements:**
   - Verified focus starts cleanly on `Cancel (Keep Artifact)` and restores to opener on `Escape`, `aria-live="polite"` download status updates, clean responsive wrapping across `1440×900`, `1280×800`, `768×1024`, and `390×844`, and fixed Playwright `caret: "initial"` screenshot handling cleanly.
+
+## [2026-12-13 19:15]
+
+### [Category: UI]
+
+- **Design Reference:** Applied the supplied Stitch design system (dark `#0E0F12` canvas, `#15171C` panels, `#1B1E25` elevated surfaces, `#262A33` borders, `#4F46E5` primary action, Inter + JetBrains Mono) across every existing page.
+- **Application Shell:** Compact 48px utility header, 240px collapsible sidebar rail with grouped navigation and active indicator, guarded links, signed Demo Workspace badge, and a functional light/dark theme toggle backed by an inline bootstrap script (no hydration mismatch).
+- **Pages:** Redesigned landing page, Dashboard (stat strip, recent activity, recent agents, featured template), My Agents directory, Agent Studio (section rail, form, sticky live summary), Scholarship profile setup, three-panel Agent Workspace with Dynamic Harness Inspector, artifact cards, and Run History.
+- **Tokens & Typography:** Semantic CSS variables for surfaces, status colours and motion durations; tabular numerals for counters, durations and timestamps; status communicated by label plus dot, never colour alone; `partially_completed` keeps its own orange treatment.
+- **Verification:** `npm run lint`, `npm run typecheck`, `npm test` (211/211), `npm run build` (17 routes) and a production route sweep all pass. A live custom-agent run completed as `partially_completed` with one verified result and a downloadable workbook, then resumed from a provider pause without losing checkpoints.

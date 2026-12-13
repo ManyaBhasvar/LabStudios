@@ -603,7 +603,9 @@ test.describe("Checkpoint 13 Interactive Approvals, Downloads & Run History", ()
       await page.goto("/history");
       await expect(page.getByRole("heading", { name: "Run History", level: 1 })).toBeVisible();
       // Preserved snapshot agent name from xlsxRun!
-      await expect(page.getByText("Original Snapshot Scholarship Run").first()).toBeVisible();
+      await expect(
+        page.getByRole("cell", { name: "Original Snapshot Scholarship Run", exact: true })
+      ).toBeVisible();
 
       if (CAPTURE_DIR) {
         await page.screenshot({
