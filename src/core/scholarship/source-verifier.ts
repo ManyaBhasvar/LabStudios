@@ -12,6 +12,10 @@ import type { EvidenceRecord } from "@/types/evidence";
 
 const AGGREGATOR_HOSTS = [
   "buddy4study.com",
+  "indiascholarships.in",
+  "scholardost.com",
+  "scholarshipsinindia.com",
+  "citizennest.com",
   "scholarships.com",
   "fastweb.com",
   "niche.com",
@@ -21,7 +25,42 @@ const AGGREGATOR_HOSTS = [
   "wemakescholars.com",
   "chegg.com",
   "scholarshipportal.com",
+  "getmyuni.com",
+  "testbook.com",
+  "adda247.com",
+  "careerindia.com",
+  "jagranjosh.com",
+  "careers360.com",
+  "deshgujarat.com",
+  "geeksforgeeks.org",
 ];
+
+export function isOfficialAuthorityClassification(
+  classification: SourceClassification
+): boolean {
+  return (
+    classification === "official_government" ||
+    classification === "official_institution" ||
+    classification === "foundation_or_provider"
+  );
+}
+
+export function formatSourceClassificationLabel(
+  classification: SourceClassification
+): string {
+  switch (classification) {
+    case "official_government":
+      return "Official Government Portal";
+    case "official_institution":
+      return "Official Institution";
+    case "foundation_or_provider":
+      return "Foundation / Provider Portal";
+    case "secondary_aggregator":
+      return "Secondary Listing (Aggregator)";
+    case "unknown":
+      return "Secondary / Unverified Domain";
+  }
+}
 
 function canonicalizeUrlForLookup(url: string): string {
   try {
@@ -100,14 +139,36 @@ export function verifyScholarshipSourceAgainstEvidence(params: {
     matchingEntries.find((e) => e.category === "retrieved_source") ??
     matchingEntries.find((e) => e.category === "discovery_snippet");
 
-  const classification = classifyScholarshipSourceUrl(
-    record.officialUrl ?? record.sourceUrl
-  );
+  // Always classify the actual retrieved source URL (never elevate a secondary listing
+  // solely because the extracted text mentions an unretrieved government URL).
+  const classification = classifyScholarshipSourceUrl(record.sourceUrl);
+  const officialCandidate = record.officialUrl?.trim() || null;
+  const officialCandidateClass = officialCandidate
+    ? classifyScholarshipSourceUrl(officialCandidate)
+    : "unknown";
+  const officialUrlRetrievedInRun = officialCandidate
+    ? ledger.some(
+        (entry) =>
+          entry.runId === runId &&
+          entry.category === "retrieved_source" &&
+          entry.sourceUrl !== null &&
+          canonicalizeUrlForLookup(entry.sourceUrl) ===
+            canonicalizeUrlForLookup(officialCandidate)
+      )
+    : false;
+  const verifiedOfficialUrl =
+    officialCandidate &&
+    isOfficialAuthorityClassification(officialCandidateClass) &&
+    (officialUrlRetrievedInRun ||
+      (isOfficialAuthorityClassification(classification) &&
+        canonicalizeUrlForLookup(officialCandidate) === canonicalSource))
+      ? officialCandidate
+      : null;
 
   if (!retrievedEntry) {
     return {
       sourceUrl: record.sourceUrl,
-      officialUrl: record.officialUrl,
+      officialUrl: verifiedOfficialUrl,
       classification,
       evidenceId: null,
       retrievedAt: null,
@@ -121,7 +182,7 @@ export function verifyScholarshipSourceAgainstEvidence(params: {
   if (retrievedEntry.category === "discovery_snippet") {
     return {
       sourceUrl: record.sourceUrl,
-      officialUrl: record.officialUrl,
+      officialUrl: verifiedOfficialUrl,
       classification,
       evidenceId: retrievedEntry.evidenceId,
       retrievedAt: retrievedEntry.retrievedAt,
@@ -142,7 +203,7 @@ export function verifyScholarshipSourceAgainstEvidence(params: {
   if (!excerptMatched) {
     return {
       sourceUrl: record.sourceUrl,
-      officialUrl: record.officialUrl,
+      officialUrl: verifiedOfficialUrl,
       classification,
       evidenceId: retrievedEntry.evidenceId,
       retrievedAt: retrievedEntry.retrievedAt,
@@ -153,28 +214,33 @@ export function verifyScholarshipSourceAgainstEvidence(params: {
     };
   }
 
+  const isOfficialSource = isOfficialAuthorityClassification(classification);
+
   if (retrievedEntry.truncated) {
     return {
       sourceUrl: record.sourceUrl,
-      officialUrl: record.officialUrl,
+      officialUrl: verifiedOfficialUrl,
       classification,
       evidenceId: retrievedEntry.evidenceId,
       retrievedAt: retrievedEntry.retrievedAt,
       verificationStatus: "partially_verified",
       excerptMatched: true,
-      notes:
-        "Supporting excerpt verified in retrieved source text; extracted webpage content was truncated.",
+      notes: isOfficialSource
+        ? "Supporting excerpt verified in official source text (content was truncated)."
+        : "Retrieved secondary source excerpt matched (content truncated; official application portal not independently verified).",
     };
   }
 
   return {
     sourceUrl: record.sourceUrl,
-    officialUrl: record.officialUrl,
+    officialUrl: verifiedOfficialUrl,
     classification,
     evidenceId: retrievedEntry.evidenceId,
     retrievedAt: retrievedEntry.retrievedAt,
     verificationStatus: "verified",
     excerptMatched: true,
-    notes: "Primary webpage retrieved and supporting excerpt verified.",
+    notes: isOfficialSource
+      ? "Official source retrieved and supporting excerpt verified."
+      : "Retrieved secondary source listing (excerpt matched; official government or provider application link not independently verified).",
   };
 }

@@ -103,10 +103,10 @@ export function computeScholarshipRankBreakdown(
   const explanation = [
     `Deadline (${finding.deadline.status}): ${deadlinePoints >= 0 ? `+${deadlinePoints}` : deadlinePoints}`,
     `Eligibility (${finding.eligibility.overallStatus}): ${eligibilityPoints >= 0 ? `+${eligibilityPoints}` : eligibilityPoints}`,
-    `Verification (${finding.source.verificationStatus}): +${verificationPoints}`,
+    `Evidence (${finding.source.verificationStatus}): +${verificationPoints}`,
     `Source (${finding.source.classification}): +${sourceAuthorityPoints}`,
     `Fit completeness: +${completenessPoints}`,
-    `=> Total ${totalScore}/100`,
+    `=> Deterministic Relevance Rank ${totalScore}/100 (sorting signal only; unresolved criteria still govern eligibility)`,
   ].join("; ");
 
   return {

@@ -1,4 +1,5 @@
 import "server-only";
+import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { PrivateArtifactStorageService } from "@/lib/artifacts/storage";
 import { getAgentForOwner } from "@/lib/database/agents";
@@ -11,11 +12,13 @@ import {
   acquireRunLeaseForOwner,
   appendCheckpointForOwner,
   appendRunEventForOwner,
+  clearRunCancellationFlagForOwner,
   commitRunAdvanceForOwner,
   createRunForOwner,
   getRunForOwner,
   releaseRunLeaseForOwner,
   requestRunCancellationForOwner,
+  resolveRequestedCancellationTargetForOwner,
 } from "@/lib/database/runs";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { HumanApprovalEngine } from "@/core/approvals/engine";
@@ -133,6 +136,7 @@ function createInitialTaskState(): RunTaskState {
     adaptationHistory: [],
     rejectedApprovalHashes: [],
     latestVerificationReport: null,
+    lastCompletionRejectionState: null,
   };
 }
 
@@ -197,7 +201,52 @@ function parseTaskState(raw: unknown): RunTaskState {
       : [],
     latestVerificationReport:
       (rec.latestVerificationReport as Record<string, unknown> | null) ?? null,
+    lastCompletionRejectionState:
+      typeof rec.lastCompletionRejectionState === "object" &&
+      rec.lastCompletionRejectionState !== null &&
+      typeof (rec.lastCompletionRejectionState as Record<string, unknown>).fingerprint === "string"
+        ? {
+            fingerprint: String(
+              (rec.lastCompletionRejectionState as Record<string, unknown>).fingerprint
+            ),
+            consecutiveUnchangedCount:
+              typeof (rec.lastCompletionRejectionState as Record<string, unknown>)
+                .consecutiveUnchangedCount === "number"
+                ? ((rec.lastCompletionRejectionState as Record<string, unknown>)
+                    .consecutiveUnchangedCount as number)
+                : 1,
+            replanAttemptedForFingerprint: Boolean(
+              (rec.lastCompletionRejectionState as Record<string, unknown>)
+                .replanAttemptedForFingerprint
+            ),
+          }
+        : null,
   };
+}
+
+/**
+ * Computes a deterministic verification-state fingerprint incorporating retrieved
+ * evidence, ready artifacts, user clarifications, and normalized blocking issues.
+ * Excludes timestamps and harness configuration versions so non-evidence updates
+ * cannot masquerade as meaningful progress between completion retries.
+ */
+function computeVerificationStateFingerprint(params: {
+  evidenceRecords: readonly { id: string; source_url: string | null; verification_method: string }[];
+  artifacts: readonly { id: string; status: string; file_size: number; file_format: string }[];
+  userInputsCount: number;
+  blockingReasons: readonly string[];
+}): string {
+  const canonical = {
+    evidence: params.evidenceRecords
+      .map((e) => `${e.id}:${e.source_url ?? ""}:${e.verification_method}`)
+      .sort(),
+    artifacts: params.artifacts
+      .map((a) => `${a.id}:${a.status}:${a.file_size}:${a.file_format}`)
+      .sort(),
+    userInputsCount: params.userInputsCount,
+    reasons: [...params.blockingReasons].map((r) => r.trim()).sort(),
+  };
+  return createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
 }
 
 function buildConfigCommitFields(
@@ -416,13 +465,153 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
       );
     }
     if (existing.status === "paused" && existing.cancellation_requested) {
-      await this.client
-        .from("runs")
-        .update({ cancellation_requested: false })
-        .eq("id", runId)
-        .eq("owner_id", context.ownerId);
+      await clearRunCancellationFlagForOwner(this.client, context.ownerId, runId);
+    } else if (existing.status === "running" && existing.cancellation_requested) {
+      await this.reconcileStaleCancellationIfLeaseExpired(runId, context.ownerId);
+      await clearRunCancellationFlagForOwner(this.client, context.ownerId, runId);
     }
     return this.advanceRun(runId, context);
+  }
+
+  /**
+   * Reconciles a run left with status="running" and cancellation_requested=true
+   * after an execution lease expired without committing (e.g., request timeout).
+   * Preserves all committed operations and marks interrupted journal operations
+   * conservatively as outcome_unknown without fabricating external results.
+   */
+  async reconcileStaleCancellationIfLeaseExpired(
+    runId: string,
+    ownerId: string
+  ): Promise<RunRecord | null> {
+    const existing = await getRunForOwner(this.client, ownerId, runId);
+    if (!existing) {
+      return null;
+    }
+    const hasActiveLease = Boolean(
+      existing.execution_lease_token &&
+        existing.execution_lease_expires_at &&
+        Date.parse(existing.execution_lease_expires_at) > Date.now()
+    );
+    if (
+      existing.status !== "running" ||
+      !existing.cancellation_requested ||
+      hasActiveLease
+    ) {
+      return existing;
+    }
+
+    const leaseToken = crypto.randomUUID();
+    const lease = await acquireRunLeaseForOwner(
+      this.client,
+      ownerId,
+      runId,
+      leaseToken,
+      30
+    );
+    if (!lease.acquired || !lease.run) {
+      return lease.run ?? existing;
+    }
+
+    let committed = false;
+    try {
+      const initialUsage = parseExtendedUsageCounters(lease.run.usage_counters);
+      const definition = parseAgentDefinitionFromRecord(
+        lease.run.agent_definition_snapshot,
+        ownerId
+      );
+      const limits = clampBudgetLimits(definition.resourceConfig);
+
+      const reconcileReport = await this.recoveryEngine.prepareAndReconcile({
+        client: this.client,
+        artifactStorage: this.artifactStorage,
+        run: lease.run,
+        ownerId,
+        recoveredExpiredLease: lease.recoveredExpiredLease,
+        parseTaskStateFn: parseTaskState,
+        usage: initialUsage,
+        definition,
+        limits,
+      });
+
+      const target = await resolveRequestedCancellationTargetForOwner(
+        this.client,
+        ownerId,
+        runId,
+        "stopped"
+      );
+
+      const events: PendingRunEvent[] = [
+        ...reconcileReport.events,
+        buildRunEvent(
+          target === "paused" ? "run_paused" : "run_stopped",
+          target === "paused"
+            ? "Settled pending pause request after expired execution lease."
+            : "Settled pending stop request after expired execution lease."
+        ),
+        buildRunEvent("checkpoint_saved", "Saved checkpoint after settling pending cancellation."),
+      ];
+
+      const usage = enforceMonotonicUsage(initialUsage, reconcileReport.usage);
+      const commitRes = await commitRunAdvanceForOwner(this.client, {
+        runId,
+        ownerId,
+        leaseToken,
+        nextStatus: target,
+        nextStage: target === "paused" ? "evaluating" : "finalizing",
+        usageCounters: usage as unknown as Record<string, unknown>,
+        totalSteps: usage.stepsExecuted,
+        totalTokens: usage.totalTokens,
+        totalToolCalls: usage.logicalToolCalls,
+        markCompleted: target === "stopped",
+        events,
+        checkpoint: {
+          completed_step_index: usage.stepsExecuted,
+          harness_config: lease.run.harness_config,
+          task_state: reconcileReport.taskState as unknown as Record<string, unknown>,
+        },
+      });
+      committed = true;
+      const cleared = await clearRunCancellationFlagForOwner(
+        this.client,
+        ownerId,
+        runId
+      );
+      return cleared ?? { ...commitRes.run, cancellation_requested: false };
+    } finally {
+      if (!committed) {
+        await releaseRunLeaseForOwner(this.client, ownerId, runId, leaseToken).catch(
+          () => {}
+        );
+      }
+    }
+  }
+
+  private async settlePostCommitCancellationRace(params: {
+    ownerId: string;
+    runId: string;
+    committedRun: RunRecord;
+  }): Promise<{ settled: boolean; target?: "paused" | "stopped"; run: RunRecord }> {
+    const { ownerId, runId, committedRun } = params;
+    if (!committedRun.cancellation_requested || committedRun.status !== "running") {
+      return { settled: false, run: committedRun };
+    }
+    const target = await resolveRequestedCancellationTargetForOwner(
+      this.client,
+      ownerId,
+      runId,
+      "stopped"
+    );
+    await requestRunCancellationForOwner(this.client, ownerId, runId, target);
+    const cleared = await clearRunCancellationFlagForOwner(this.client, ownerId, runId);
+    return {
+      settled: true,
+      target,
+      run: cleared ?? {
+        ...committedRun,
+        status: target,
+        cancellation_requested: false,
+      },
+    };
   }
 
   async listRunApprovals(ownerId: string, runId: string): Promise<ApprovalRecord[]> {
@@ -849,27 +1038,46 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
       };
       latestTaskState = workingTaskState;
 
-      // 1. Stop immediately if cancellation was requested (outside an already-paused resume) or caller aborted.
+      // 1. Settle immediately if cancellation was requested (outside an already-paused resume) or caller aborted.
       if (
         (run.cancellation_requested && run.status !== "paused") ||
         context.abortSignal?.aborted
       ) {
+        const target =
+          run.cancellation_requested
+            ? await resolveRequestedCancellationTargetForOwner(
+                this.client,
+                context.ownerId,
+                runId,
+                "stopped"
+              )
+            : "stopped";
         const cfgCommit = buildConfigCommitFields(activeConfig, run.harness_config);
         const res = await commitRunAdvanceForOwner(this.client, {
           runId,
           ownerId: context.ownerId,
           leaseToken,
-          nextStatus: "stopped",
-          nextStage: "finalizing",
+          nextStatus: target,
+          nextStage: target === "paused" ? "evaluating" : "finalizing",
           usageCounters: usage as unknown as Record<string, unknown>,
           totalSteps: usage.stepsExecuted,
           totalTokens: usage.totalTokens,
           totalToolCalls: usage.logicalToolCalls,
-          markCompleted: true,
+          markCompleted: target === "stopped",
           events: [
             ...recoveryEvents,
-            buildRunEvent("run_stopped", "Run stopped due to cancellation."),
-            buildRunEvent("checkpoint_saved", "Final stopped checkpoint saved."),
+            buildRunEvent(
+              target === "paused" ? "run_paused" : "run_stopped",
+              target === "paused"
+                ? "Run paused by user request."
+                : "Run stopped due to cancellation."
+            ),
+            buildRunEvent(
+              "checkpoint_saved",
+              target === "paused"
+                ? "Paused checkpoint saved."
+                : "Final stopped checkpoint saved."
+            ),
           ],
           harnessConfig: cfgCommit.harnessConfig,
           harnessConfigVersion: cfgCommit.harnessConfigVersion,
@@ -880,11 +1088,19 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
           },
         });
         committed = true;
+        const cleared = await clearRunCancellationFlagForOwner(
+          this.client,
+          context.ownerId,
+          runId
+        );
         return {
-          run: res.run,
-          outcome: "stopped",
+          run: cleared ?? { ...res.run, cancellation_requested: false },
+          outcome: target,
           stepId: null,
-          message: "Run stopped due to cancellation.",
+          message:
+            target === "paused"
+              ? "Run paused by user request."
+              : "Run stopped due to cancellation.",
         };
       }
 
@@ -1034,32 +1250,46 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
           refreshedBeforePlan?.cancellation_requested ||
           context.abortSignal?.aborted
         ) {
+          const target = refreshedBeforePlan?.cancellation_requested
+            ? await resolveRequestedCancellationTargetForOwner(
+                this.client,
+                context.ownerId,
+                runId,
+                "stopped"
+              )
+            : "stopped";
           if (activeOperationId) {
             await this.resourceGovernor.reconcileOperation({
               client: this.client,
               operationId: activeOperationId,
               ownerId: context.ownerId,
-              status: "failed",
-              failureInfo: { code: "CANCELLED_DURING_PLANNING" },
+              status: target === "paused" ? "succeeded" : "failed",
+              failureInfo:
+                target === "paused" ? null : { code: "CANCELLED_DURING_PLANNING" },
               tokensDelta: usage.totalTokens - tokensBeforePlan,
             });
             activeOperationId = null;
           }
           const cfgCommit = buildConfigCommitFields(activeConfig, run.harness_config);
-          const stoppedRes = await commitRunAdvanceForOwner(this.client, {
+          const cancelPlanRes = await commitRunAdvanceForOwner(this.client, {
             runId,
             ownerId: context.ownerId,
             leaseToken,
-            nextStatus: "stopped",
-            nextStage: "finalizing",
+            nextStatus: target,
+            nextStage: target === "paused" ? "evaluating" : "finalizing",
             usageCounters: usage as unknown as Record<string, unknown>,
             totalSteps: usage.stepsExecuted,
             totalTokens: usage.totalTokens,
             totalToolCalls: usage.logicalToolCalls,
-            markCompleted: true,
+            markCompleted: target === "stopped",
             events: [
               ...events,
-              buildRunEvent("run_stopped", "Run stopped during planning."),
+              buildRunEvent(
+                target === "paused" ? "run_paused" : "run_stopped",
+                target === "paused"
+                  ? "Run paused during task analysis."
+                  : "Run stopped during planning."
+              ),
             ],
             harnessConfig: cfgCommit.harnessConfig,
             harnessConfigVersion: cfgCommit.harnessConfigVersion,
@@ -1073,11 +1303,19 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
             },
           });
           committed = true;
+          const cleared = await clearRunCancellationFlagForOwner(
+            this.client,
+            context.ownerId,
+            runId
+          );
           return {
-            run: stoppedRes.run,
-            outcome: "stopped",
+            run: cleared ?? { ...cancelPlanRes.run, cancellation_requested: false },
+            outcome: target,
             stepId: null,
-            message: "Run stopped due to cancellation.",
+            message:
+              target === "paused"
+                ? "Run paused during task analysis."
+                : "Run stopped due to cancellation.",
           };
         }
 
@@ -1134,17 +1372,51 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
           buildRunEvent("checkpoint_saved", "Saved initial execution plan checkpoint.")
         );
 
+        const refreshedPrePlanCommit = await getRunForOwner(
+          this.client,
+          context.ownerId,
+          runId
+        );
+        const planCancelTarget =
+          refreshedPrePlanCommit?.cancellation_requested
+            ? await resolveRequestedCancellationTargetForOwner(
+                this.client,
+                context.ownerId,
+                runId,
+                "stopped"
+              )
+            : context.abortSignal?.aborted
+              ? "stopped"
+              : null;
+
+        if (planCancelTarget) {
+          events.push(
+            buildRunEvent(
+              planCancelTarget === "paused" ? "run_paused" : "run_stopped",
+              planCancelTarget === "paused"
+                ? "Plan saved and run paused as requested."
+                : "Plan saved and run stopped as requested."
+            )
+          );
+        }
+
         const cfgCommit = buildConfigCommitFields(activeConfig, run.harness_config);
         const plannedCommit = await commitRunAdvanceForOwner(this.client, {
           runId,
           ownerId: context.ownerId,
           leaseToken,
-          nextStatus: "running",
-          nextStage: "executing",
+          nextStatus: planCancelTarget ?? "running",
+          nextStage:
+            planCancelTarget === "stopped"
+              ? "finalizing"
+              : planCancelTarget === "paused"
+                ? "evaluating"
+                : "executing",
           usageCounters: usage as unknown as Record<string, unknown>,
           totalSteps: usage.stepsExecuted,
           totalTokens: usage.totalTokens,
           totalToolCalls: usage.logicalToolCalls,
+          markCompleted: planCancelTarget === "stopped",
           events,
           harnessConfig: cfgCommit.harnessConfig,
           harnessConfigVersion: cfgCommit.harnessConfigVersion,
@@ -1155,6 +1427,38 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
           },
         });
         committed = true;
+        if (planCancelTarget) {
+          const cleared = await clearRunCancellationFlagForOwner(
+            this.client,
+            context.ownerId,
+            runId
+          );
+          return {
+            run: cleared ?? { ...plannedCommit.run, cancellation_requested: false },
+            outcome: planCancelTarget,
+            stepId: null,
+            message:
+              planCancelTarget === "paused"
+                ? "Plan saved and run paused."
+                : "Run stopped after planning.",
+          };
+        }
+        const postPlanRace = await this.settlePostCommitCancellationRace({
+          ownerId: context.ownerId,
+          runId,
+          committedRun: plannedCommit.run,
+        });
+        if (postPlanRace.settled && postPlanRace.target) {
+          return {
+            run: postPlanRace.run,
+            outcome: postPlanRace.target,
+            stepId: null,
+            message:
+              postPlanRace.target === "paused"
+                ? "Plan saved and run paused."
+                : "Run stopped after planning.",
+          };
+        }
         return {
           run: plannedCommit.run,
           outcome: "planned",
@@ -1341,17 +1645,51 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
           buildRunEvent("checkpoint_saved", "Saved revised execution plan checkpoint."),
         ];
 
+        const refreshedPreReplanCommit = await getRunForOwner(
+          this.client,
+          context.ownerId,
+          runId
+        );
+        const replanCancelTarget =
+          refreshedPreReplanCommit?.cancellation_requested
+            ? await resolveRequestedCancellationTargetForOwner(
+                this.client,
+                context.ownerId,
+                runId,
+                "stopped"
+              )
+            : context.abortSignal?.aborted
+              ? "stopped"
+              : null;
+
+        if (replanCancelTarget) {
+          replanEvents.push(
+            buildRunEvent(
+              replanCancelTarget === "paused" ? "run_paused" : "run_stopped",
+              replanCancelTarget === "paused"
+                ? "Revised plan saved and run paused as requested."
+                : "Revised plan saved and run stopped as requested."
+            )
+          );
+        }
+
         const cfgCommit = buildConfigCommitFields(activeConfig, run.harness_config);
         const replanCommit = await commitRunAdvanceForOwner(this.client, {
           runId,
           ownerId: context.ownerId,
           leaseToken,
-          nextStatus: "running",
-          nextStage: "executing",
+          nextStatus: replanCancelTarget ?? "running",
+          nextStage:
+            replanCancelTarget === "stopped"
+              ? "finalizing"
+              : replanCancelTarget === "paused"
+                ? "evaluating"
+                : "executing",
           usageCounters: usage as unknown as Record<string, unknown>,
           totalSteps: usage.stepsExecuted,
           totalTokens: usage.totalTokens,
           totalToolCalls: usage.logicalToolCalls,
+          markCompleted: replanCancelTarget === "stopped",
           events: replanEvents,
           harnessConfig: cfgCommit.harnessConfig,
           harnessConfigVersion: cfgCommit.harnessConfigVersion,
@@ -1362,6 +1700,38 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
           },
         });
         committed = true;
+        if (replanCancelTarget) {
+          const cleared = await clearRunCancellationFlagForOwner(
+            this.client,
+            context.ownerId,
+            runId
+          );
+          return {
+            run: cleared ?? { ...replanCommit.run, cancellation_requested: false },
+            outcome: replanCancelTarget,
+            stepId: null,
+            message:
+              replanCancelTarget === "paused"
+                ? "Revised plan saved and run paused."
+                : "Run stopped after replanning.",
+          };
+        }
+        const postReplanRace = await this.settlePostCommitCancellationRace({
+          ownerId: context.ownerId,
+          runId,
+          committedRun: replanCommit.run,
+        });
+        if (postReplanRace.settled && postReplanRace.target) {
+          return {
+            run: postReplanRace.run,
+            outcome: postReplanRace.target,
+            stepId: null,
+            message:
+              postReplanRace.target === "paused"
+                ? "Revised plan saved and run paused."
+                : "Run stopped after replanning.",
+          };
+        }
         return {
           run: replanCommit.run,
           outcome: "replanned",
@@ -1621,36 +1991,60 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
         refreshedAfterModel?.cancellation_requested ||
         context.abortSignal?.aborted
       ) {
-        const stoppedRes = await commitRunAdvanceForOwner(this.client, {
+        const target = refreshedAfterModel?.cancellation_requested
+          ? await resolveRequestedCancellationTargetForOwner(
+              this.client,
+              context.ownerId,
+              runId,
+              "stopped"
+            )
+          : "stopped";
+        const cancelCommit = await commitRunAdvanceForOwner(this.client, {
           runId,
           ownerId: context.ownerId,
           leaseToken,
-          nextStatus: "stopped",
-          nextStage: "finalizing",
+          nextStatus: target,
+          nextStage: target === "paused" ? "evaluating" : "finalizing",
           usageCounters: usage as unknown as Record<string, unknown>,
           totalSteps: usage.stepsExecuted,
           totalTokens: usage.totalTokens,
           totalToolCalls: usage.logicalToolCalls,
-          markCompleted: true,
+          markCompleted: target === "stopped",
           events: [
             ...events,
             buildRunEvent(
-              "run_stopped",
-              "Run stopped before dispatching proposed action."
+              target === "paused" ? "run_paused" : "run_stopped",
+              target === "paused"
+                ? "Run paused before dispatching proposed action."
+                : "Run stopped before dispatching proposed action."
+            ),
+            buildRunEvent(
+              "checkpoint_saved",
+              target === "paused"
+                ? "Paused checkpoint saved prior to tool dispatch."
+                : "Stopped checkpoint saved."
             ),
           ],
           checkpoint: {
             completed_step_index: usage.stepsExecuted,
             harness_config: run.harness_config,
-            task_state: taskState as unknown as Record<string, unknown>,
+            task_state: workingTaskState as unknown as Record<string, unknown>,
           },
         });
         committed = true;
+        const cleared = await clearRunCancellationFlagForOwner(
+          this.client,
+          context.ownerId,
+          runId
+        );
         return {
-          run: stoppedRes.run,
-          outcome: "stopped",
+          run: cleared ?? { ...cancelCommit.run, cancellation_requested: false },
+          outcome: target,
           stepId: null,
-          message: "Run stopped prior to tool execution.",
+          message:
+            target === "paused"
+              ? "Run paused prior to tool execution."
+              : "Run stopped prior to tool execution.",
         };
       }
 
@@ -1766,6 +2160,22 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
         const rejectionReason = verification.reasons.join(" ");
         const nextRejectionCount =
           (workingTaskState.consecutiveCompletionRejections ?? 0) + 1;
+        const currentVerificationFp = computeVerificationStateFingerprint({
+          evidenceRecords,
+          artifacts: existingArtifacts,
+          userInputsCount: workingTaskState.userInputs.length,
+          blockingReasons: verification.reasons,
+        });
+        const prevRejState = workingTaskState.lastCompletionRejectionState;
+        const isSameVerificationState =
+          Boolean(prevRejState) && prevRejState!.fingerprint === currentVerificationFp;
+        const consecutiveUnchangedCount = isSameVerificationState
+          ? prevRejState!.consecutiveUnchangedCount + 1
+          : 1;
+        let replanAttemptedForFingerprint = isSameVerificationState
+          ? prevRejState!.replanAttemptedForFingerprint
+          : false;
+
         let nextTaskState: RunTaskState = {
           ...workingTaskState,
           latestVerificationReport: reportRecord,
@@ -1775,6 +2185,11 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
           consecutiveCompletionRejections: nextRejectionCount,
           consecutiveNoProgressSteps:
             (workingTaskState.consecutiveNoProgressSteps ?? 0) + 1,
+          lastCompletionRejectionState: {
+            fingerprint: currentVerificationFp,
+            consecutiveUnchangedCount,
+            replanAttemptedForFingerprint,
+          },
         };
         events.push(
           buildRunEvent(
@@ -1783,6 +2198,8 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
             {
               reasons: verification.reasons,
               consecutiveRejections: nextRejectionCount,
+              consecutiveUnchangedCount,
+              verificationFingerprint: currentVerificationFp.slice(0, 12),
               verificationStatus: verification.report.status,
               adaptationHint: verification.suggestedAdaptationHint ?? null,
             }
@@ -1793,23 +2210,47 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
           const compLoop = this.loopDetector.evaluateCompletionLoop({
             taskState: nextTaskState,
           });
-          if (compLoop.isLoop) {
+          if (compLoop.isLoop || consecutiveUnchangedCount >= 2) {
             events.push(
               buildLoopDetectedEvent({
                 kind: "repeated_completion_rejection",
                 actionName: "finish",
                 fingerprint: compLoop.fingerprint,
-                occurrences: compLoop.occurrences,
-                reason: compLoop.reason ?? "Repeated unsupported finish proposals.",
+                occurrences: Math.max(compLoop.occurrences, consecutiveUnchangedCount),
+                reason: compLoop.reason ?? "Repeated unsupported finish proposals with unchanged evidence.",
               })
             );
-            if (
+
+            const errorCodes = verification.report.issues
+              .filter((i) => i.severity === "error")
+              .map((i) => i.code);
+            const needsOnlyAdditionalSearchResults =
+              errorCodes.length > 0 &&
+              errorCodes.every(
+                (c) =>
+                  c === "SCHOLARSHIP_OPEN_DEADLINE_UNVERIFIED" ||
+                  c === "SCHOLARSHIP_INSUFFICIENT_OPEN_MATCHES"
+              );
+            const searchAndReadExhausted =
+              usage.searchesUsed >= limits.maxSearches &&
+              usage.webpageReadsUsed >= limits.maxWebpageReads;
+
+            const canAttemptBoundedReplan =
+              !replanAttemptedForFingerprint &&
               activeConfig.adaptationPolicy.replanningEnabled &&
               (nextTaskState.replanCount ?? 0) <
-                activeConfig.adaptationPolicy.maxReplansPerRun
-            ) {
+                activeConfig.adaptationPolicy.maxReplansPerRun &&
+              !(needsOnlyAdditionalSearchResults && searchAndReadExhausted);
+
+            if (canAttemptBoundedReplan) {
+              replanAttemptedForFingerprint = true;
               nextTaskState = {
                 ...nextTaskState,
+                lastCompletionRejectionState: {
+                  fingerprint: currentVerificationFp,
+                  consecutiveUnchangedCount,
+                  replanAttemptedForFingerprint: true,
+                },
                 pendingReplan: {
                   trigger: "NO_MEANINGFUL_PROGRESS",
                   reason: rejectionReason,
@@ -1838,7 +2279,7 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
                 ),
                 buildRunEvent(
                   "checkpoint_saved",
-                  "Saved terminal checkpoint after exhausting completion recovery."
+                  "Saved terminal checkpoint after unchanged completion assessment."
                 )
               );
               const termRes = await commitRunAdvanceForOwner(this.client, {
@@ -1867,14 +2308,49 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
                 },
               });
               committed = true;
+              if (termRes.run.cancellation_requested) {
+                await clearRunCancellationFlagForOwner(
+                  this.client,
+                  context.ownerId,
+                  runId
+                );
+              }
               return {
-                run: termRes.run,
+                run: { ...termRes.run, cancellation_requested: false },
                 outcome: terminalStatus,
                 stepId: null,
                 message: rejectionReason,
               };
             }
           }
+        }
+
+        const refreshedBeforeRejectionCommit = await getRunForOwner(
+          this.client,
+          context.ownerId,
+          runId
+        );
+        const rejCancelTarget =
+          refreshedBeforeRejectionCommit?.cancellation_requested
+            ? await resolveRequestedCancellationTargetForOwner(
+                this.client,
+                context.ownerId,
+                runId,
+                "stopped"
+              )
+            : context.abortSignal?.aborted
+              ? "stopped"
+              : null;
+
+        if (rejCancelTarget) {
+          events.push(
+            buildRunEvent(
+              rejCancelTarget === "paused" ? "run_paused" : "run_stopped",
+              rejCancelTarget === "paused"
+                ? "Run paused after completion assessment."
+                : "Run stopped after completion assessment."
+            )
+          );
         }
 
         events.push(
@@ -1885,12 +2361,14 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
           runId,
           ownerId: context.ownerId,
           leaseToken,
-          nextStatus: "running",
-          nextStage: "evaluating",
+          nextStatus: rejCancelTarget ?? "running",
+          nextStage:
+            rejCancelTarget === "stopped" ? "finalizing" : "evaluating",
           usageCounters: usage as unknown as Record<string, unknown>,
           totalSteps: usage.stepsExecuted,
           totalTokens: usage.totalTokens,
           totalToolCalls: usage.logicalToolCalls,
+          markCompleted: rejCancelTarget === "stopped",
           events,
           harnessConfig: cfgCommit.harnessConfig,
           harnessConfigVersion: cfgCommit.harnessConfigVersion,
@@ -1902,6 +2380,32 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
           },
         });
         committed = true;
+        if (rejCancelTarget) {
+          const cleared = await clearRunCancellationFlagForOwner(
+            this.client,
+            context.ownerId,
+            runId
+          );
+          return {
+            run: cleared ?? { ...res.run, cancellation_requested: false },
+            outcome: rejCancelTarget,
+            stepId: null,
+            message: rejectionReason,
+          };
+        }
+        const postRejRace = await this.settlePostCommitCancellationRace({
+          ownerId: context.ownerId,
+          runId,
+          committedRun: res.run,
+        });
+        if (postRejRace.settled && postRejRace.target) {
+          return {
+            run: postRejRace.run,
+            outcome: postRejRace.target,
+            stepId: null,
+            message: rejectionReason,
+          };
+        }
         return {
           run: res.run,
           outcome: "completion_rejected",
@@ -2940,6 +3444,39 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
         buildRunEvent("checkpoint_saved", `Saved checkpoint at step ${usage.stepsExecuted}.`)
       );
 
+      let stepCancelTarget: "paused" | "stopped" | null = null;
+      if (!markStepTerminal) {
+        const refreshedPreStepCommit = await getRunForOwner(
+          this.client,
+          context.ownerId,
+          runId
+        );
+        if (refreshedPreStepCommit?.cancellation_requested) {
+          stepCancelTarget = await resolveRequestedCancellationTargetForOwner(
+            this.client,
+            context.ownerId,
+            runId,
+            "stopped"
+          );
+        } else if (context.abortSignal?.aborted) {
+          stepCancelTarget = "stopped";
+        }
+        if (stepCancelTarget) {
+          nextStatusAfterStep = stepCancelTarget;
+          nextStageAfterStep =
+            stepCancelTarget === "paused" ? "evaluating" : "finalizing";
+          markStepTerminal = stepCancelTarget === "stopped";
+          events.push(
+            buildRunEvent(
+              stepCancelTarget === "paused" ? "run_paused" : "run_stopped",
+              stepCancelTarget === "paused"
+                ? `Completed step ${usage.stepsExecuted} and paused execution as requested.`
+                : `Completed step ${usage.stepsExecuted} and stopped execution as requested.`
+            )
+          );
+        }
+      }
+
       const cfgCommit = buildConfigCommitFields(activeConfig, run.harness_config);
       const commitRes = await commitRunAdvanceForOwner(this.client, {
         runId,
@@ -2979,6 +3516,44 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
         },
       });
       committed = true;
+
+      if (stepCancelTarget) {
+        const cleared = await clearRunCancellationFlagForOwner(
+          this.client,
+          context.ownerId,
+          runId
+        );
+        return {
+          run: cleared ?? { ...commitRes.run, cancellation_requested: false },
+          outcome: stepCancelTarget,
+          stepId: commitRes.stepId,
+          message:
+            toolOutcome.observation?.summary ??
+            (stepCancelTarget === "paused"
+              ? "Step committed and run paused."
+              : "Step committed and run stopped."),
+        };
+      }
+
+      if (!markStepTerminal && commitRes.run.cancellation_requested) {
+        const postStepRace = await this.settlePostCommitCancellationRace({
+          ownerId: context.ownerId,
+          runId,
+          committedRun: commitRes.run,
+        });
+        if (postStepRace.settled && postStepRace.target) {
+          return {
+            run: postStepRace.run,
+            outcome: postStepRace.target,
+            stepId: commitRes.stepId,
+            message:
+              toolOutcome.observation?.summary ??
+              (postStepRace.target === "paused"
+                ? "Step committed and run paused."
+                : "Step committed and run stopped."),
+          };
+        }
+      }
 
       return {
         run: commitRes.run,

@@ -3,6 +3,7 @@ import {
   SCHOLARSHIP_WORKBOOK_SHEETS,
   type VerifiedScholarshipFinding,
 } from "@/core/scholarship/schemas";
+import { classifyScholarshipSourceUrl } from "@/core/scholarship/source-verifier";
 import type { PendingRunEvent } from "@/core/telemetry/events";
 import { buildRunEvent } from "@/core/telemetry/events";
 import { buildEvidenceLedger } from "@/core/verification/evidence-ledger";
@@ -346,6 +347,16 @@ export async function verifyScholarshipDeliverable(params: {
   const verifiedOpenSuitableNames = new Set<string>();
   const unretrievedUrlsFound: string[] = [];
   const snippetOnlyRecommendedNames: string[] = [];
+  const secondaryLabeledOfficialFindings: string[] = [];
+  const inventedPercentageFindings: string[] = [];
+
+  const isPlaceholderUrl = (raw: string): boolean => {
+    const trimmed = raw.trim();
+    return (
+      !trimmed ||
+      /^(?:n\/a|none|unknown|not confirmed|unverified)$/i.test(trimmed)
+    );
+  };
 
   // 1. Inspect Sources & Verification sheet first so shortlist verification can cross-check retrieved URLs/excerpts
   const sourceRowsByScholarship = new Map<
@@ -361,12 +372,27 @@ export async function verifyScholarshipDeliverable(params: {
     const srcNameIdx = srcHeaders.findIndex((h) =>
       normalizeHeader(h).includes("scholarship name")
     );
-    const srcUrlIdx = srcHeaders.findIndex(
-      (h) => normalizeHeader(h).includes("source url") || normalizeHeader(h).includes("url")
+    const srcOfficialUrlIdx = srcHeaders.findIndex((h) => {
+      const n = normalizeHeader(h);
+      return n === "official application url" || n === "official url";
+    });
+    const srcResearchUrlIdx = srcHeaders.findIndex((h, idx) => {
+      if (idx === srcOfficialUrlIdx) return false;
+      const n = normalizeHeader(h);
+      return (
+        n === "research source url" ||
+        n === "source url" ||
+        n.includes("source url") ||
+        n.includes("url")
+      );
+    });
+    const srcClassIdx = srcHeaders.findIndex((h) =>
+      normalizeHeader(h).includes("source classification")
     );
-    const srcStatusIdx = srcHeaders.findIndex((h) =>
-      normalizeHeader(h).includes("verification status")
-    );
+    const srcStatusIdx = srcHeaders.findIndex((h) => {
+      const n = normalizeHeader(h);
+      return n.includes("evidence status") || n.includes("verification status");
+    });
     const srcExcerptIdx = srcHeaders.findIndex((h) =>
       normalizeHeader(h).includes("supporting excerpt")
     );
@@ -374,32 +400,76 @@ export async function verifyScholarshipDeliverable(params: {
     for (let r = 2; r <= sourcesSheet.rowCount; r += 1) {
       const row = sourcesSheet.getRow(r);
       const sName = srcNameIdx >= 0 ? cellToString(row.getCell(srcNameIdx + 1).value) : "";
-      const urlVal = srcUrlIdx >= 0 ? cellToString(row.getCell(srcUrlIdx + 1).value) : "";
+      const researchUrlVal =
+        srcResearchUrlIdx >= 0 ? cellToString(row.getCell(srcResearchUrlIdx + 1).value) : "";
+      const officialUrlVal =
+        srcOfficialUrlIdx >= 0 ? cellToString(row.getCell(srcOfficialUrlIdx + 1).value) : "";
+      const urlVal = !isPlaceholderUrl(researchUrlVal) ? researchUrlVal : officialUrlVal;
+      const srcClassVal =
+        srcClassIdx >= 0 ? cellToString(row.getCell(srcClassIdx + 1).value).toLowerCase() : "";
       const vStatus =
         srcStatusIdx >= 0 ? cellToString(row.getCell(srcStatusIdx + 1).value).toLowerCase() : "";
       const excerptVal =
         srcExcerptIdx >= 0 ? cellToString(row.getCell(srcExcerptIdx + 1).value) : "";
 
       const isFallbackSrcRow =
-        !sName && !urlVal
+        !sName && isPlaceholderUrl(urlVal)
           ? true
-          : /\bno qualifying|\bchecked candidate source/i.test(sName) || urlVal === "N/A";
+          : /\bno qualifying|\bchecked candidate source/i.test(sName) || isPlaceholderUrl(urlVal);
 
       let inRetrieved = false;
-      if (urlVal && urlVal !== "N/A") {
-        const normUrl = canonicalizeUrlSetEntry(urlVal);
-        inRetrieved = retrievedPrimaryUrls.has(normUrl);
-        if (!inRetrieved && !discoveryUrls.has(normUrl)) {
-          unretrievedUrlsFound.push(urlVal);
+      for (const candidateUrl of [researchUrlVal, officialUrlVal]) {
+        if (!isPlaceholderUrl(candidateUrl)) {
+          const normUrl = canonicalizeUrlSetEntry(candidateUrl);
+          const urlRetrieved = retrievedPrimaryUrls.has(normUrl);
+          if (urlRetrieved) {
+            inRetrieved = true;
+          }
+          if (!urlRetrieved && !discoveryUrls.has(normUrl)) {
+            unretrievedUrlsFound.push(candidateUrl);
+          }
         }
       }
 
-      if (!isFallbackSrcRow && (sName || urlVal)) {
+      if (!isFallbackSrcRow) {
+        if (
+          !isPlaceholderUrl(officialUrlVal) &&
+          classifyScholarshipSourceUrl(officialUrlVal) === "secondary_aggregator"
+        ) {
+          secondaryLabeledOfficialFindings.push(
+            `${sName || `Sources row ${r}`} (secondary URL in Official Application URL: ${officialUrlVal})`
+          );
+        } else if (
+          !isPlaceholderUrl(urlVal) &&
+          classifyScholarshipSourceUrl(urlVal) === "secondary_aggregator" &&
+          isPlaceholderUrl(officialUrlVal) &&
+          (srcClassVal.includes("official") ||
+            srcClassVal.includes("provider description") ||
+            vStatus.includes("primary source") ||
+            vStatus.includes("official source"))
+        ) {
+          secondaryLabeledOfficialFindings.push(
+            `${sName || `Sources row ${r}`} (secondary aggregator labeled as official/primary)`
+          );
+        }
+      }
+
+      if (!isFallbackSrcRow && (sName || !isPlaceholderUrl(urlVal))) {
         realSourceRowsCount += 1;
         const hasValidExcerpt =
           excerptVal.length > 0 &&
           !/^(?:n\/a|none|missing|no supporting excerpt|not retrieved)$/i.test(excerptVal);
-        if (hasValidExcerpt && (inRetrieved || !requirePrimaryWebpageRead) && vStatus !== "unverified") {
+        const isAcceptedSourceStatus =
+          vStatus.length > 0 &&
+          !vStatus.startsWith("unverified") &&
+          !vStatus.startsWith("contradicted") &&
+          !vStatus.startsWith("requires review") &&
+          vStatus !== "requires_review";
+        if (
+          hasValidExcerpt &&
+          (inRetrieved || !requirePrimaryWebpageRead) &&
+          isAcceptedSourceStatus
+        ) {
           sourceRowsWithEvidenceCount += 1;
         }
         if (sName) {
@@ -454,10 +524,23 @@ export async function verifyScholarshipDeliverable(params: {
   if (shortlistSheet) {
     const headerCells: string[] = [];
     shortlistSheet.getRow(1).eachCell((c) => headerCells.push(cellToString(c.value)));
-    const urlColIdx = headerCells.findIndex(
-      (h) =>
-        normalizeHeader(h).includes("official url") ||
-        normalizeHeader(h).includes("url")
+    const officialUrlColIdx = headerCells.findIndex((h) => {
+      const n = normalizeHeader(h);
+      return n === "official application url" || n === "official url";
+    });
+    const researchUrlColIdx = headerCells.findIndex((h, idx) => {
+      if (idx === officialUrlColIdx) return false;
+      const n = normalizeHeader(h);
+      return n === "research source url" || n === "source url";
+    });
+    const fallbackUrlColIdx =
+      officialUrlColIdx >= 0
+        ? officialUrlColIdx
+        : researchUrlColIdx >= 0
+          ? researchUrlColIdx
+          : headerCells.findIndex((h) => normalizeHeader(h).includes("url"));
+    const sourceClassColIdx = headerCells.findIndex((h) =>
+      normalizeHeader(h).includes("source classification")
     );
     const nameColIdx = headerCells.findIndex(
       (h) => normalizeHeader(h).includes("scholarship name")
@@ -465,15 +548,22 @@ export async function verifyScholarshipDeliverable(params: {
     const deadlineDateColIdx = headerCells.findIndex(
       (h) => normalizeHeader(h) === "application deadline"
     );
-    const deadlineStatusColIdx = headerCells.findIndex(
-      (h) => normalizeHeader(h) === "deadline status"
-    );
-    const overallEligColIdx = headerCells.findIndex(
-      (h) => normalizeHeader(h) === "overall eligibility"
-    );
-    const verificationStatusColIdx = headerCells.findIndex(
-      (h) => normalizeHeader(h) === "verification status"
-    );
+    const deadlineStatusColIdx = headerCells.findIndex((h) => {
+      const n = normalizeHeader(h);
+      return n === "application availability" || n === "deadline status";
+    });
+    const overallEligColIdx = headerCells.findIndex((h) => {
+      const n = normalizeHeader(h);
+      return n === "eligibility assessment" || n === "overall eligibility";
+    });
+    const relevanceRankColIdx = headerCells.findIndex((h) => {
+      const n = normalizeHeader(h);
+      return n.includes("relevance rank") || n.includes("match score");
+    });
+    const verificationStatusColIdx = headerCells.findIndex((h) => {
+      const n = normalizeHeader(h);
+      return n === "evidence status" || n === "verification status";
+    });
 
     if (shortlistSheet.rowCount < 2) {
       issues.push({
@@ -496,17 +586,70 @@ export async function verifyScholarshipDeliverable(params: {
           const normName = normalizeHeader(nameVal);
           distinctScholarshipNames.add(normName);
 
+          const officialUrlVal =
+            officialUrlColIdx >= 0
+              ? cellToString(row.getCell(officialUrlColIdx + 1).value)
+              : fallbackUrlColIdx >= 0 && fallbackUrlColIdx !== researchUrlColIdx
+                ? cellToString(row.getCell(fallbackUrlColIdx + 1).value)
+                : "";
+          const researchUrlVal =
+            researchUrlColIdx >= 0
+              ? cellToString(row.getCell(researchUrlColIdx + 1).value)
+              : "";
+          const sourceClassVal =
+            sourceClassColIdx >= 0
+              ? cellToString(row.getCell(sourceClassColIdx + 1).value).toLowerCase()
+              : "";
+          const rowVerifyStatus =
+            verificationStatusColIdx >= 0
+              ? cellToString(row.getCell(verificationStatusColIdx + 1).value).toLowerCase()
+              : "";
+
           let rowUrlInRetrieved = false;
-          if (urlColIdx >= 0) {
-            const urlVal = cellToString(row.getCell(urlColIdx + 1).value);
-            if (urlVal && urlVal !== "N/A") {
-              const normUrl = canonicalizeUrlSetEntry(urlVal);
+          for (const candidateUrl of [officialUrlVal, researchUrlVal]) {
+            if (!isPlaceholderUrl(candidateUrl)) {
+              const normUrl = canonicalizeUrlSetEntry(candidateUrl);
               const inRetrieved = retrievedPrimaryUrls.has(normUrl);
               const inDiscovery = discoveryUrls.has(normUrl);
-              rowUrlInRetrieved = inRetrieved;
-              if (!inRetrieved && !inDiscovery) {
-                unretrievedUrlsFound.push(urlVal);
+              if (inRetrieved) {
+                rowUrlInRetrieved = true;
               }
+              if (!inRetrieved && !inDiscovery) {
+                unretrievedUrlsFound.push(candidateUrl);
+              }
+            }
+          }
+
+          if (
+            !isPlaceholderUrl(officialUrlVal) &&
+            classifyScholarshipSourceUrl(officialUrlVal) === "secondary_aggregator"
+          ) {
+            secondaryLabeledOfficialFindings.push(
+              `${nameVal} (secondary URL placed in Official Application URL: ${officialUrlVal})`
+            );
+          } else {
+            const citedUrl = !isPlaceholderUrl(officialUrlVal)
+              ? officialUrlVal
+              : researchUrlVal;
+            if (
+              !isPlaceholderUrl(citedUrl) &&
+              classifyScholarshipSourceUrl(citedUrl) === "secondary_aggregator" &&
+              isPlaceholderUrl(officialUrlVal) &&
+              (sourceClassVal.includes("official") ||
+                sourceClassVal.includes("provider description") ||
+                rowVerifyStatus.includes("primary source") ||
+                rowVerifyStatus.includes("official source"))
+            ) {
+              secondaryLabeledOfficialFindings.push(
+                `${nameVal} (secondary aggregator labeled as official/primary)`
+              );
+            }
+          }
+
+          if (relevanceRankColIdx >= 0) {
+            const rankVal = cellToString(row.getCell(relevanceRankColIdx + 1).value);
+            if (/%/.test(rankVal)) {
+              inventedPercentageFindings.push(`${nameVal} ("${rankVal}")`);
             }
           }
 
@@ -526,20 +669,23 @@ export async function verifyScholarshipDeliverable(params: {
             overallEligColIdx >= 0
               ? cellToString(row.getCell(overallEligColIdx + 1).value).toLowerCase()
               : "";
-          const rowVerifyStatus =
-            verificationStatusColIdx >= 0
-              ? cellToString(row.getCell(verificationStatusColIdx + 1).value).toLowerCase()
-              : "";
 
           const isRecommendedSuitable =
-            overallElig === "eligible" || overallElig === "potentially_eligible";
+            overallElig === "eligible" ||
+            overallElig === "potentially_eligible" ||
+            overallElig === "potentially eligible";
           const isOpenDeadline =
-            deadlineStatus === "open" &&
+            (deadlineStatus === "open" || deadlineStatus === "open (verified)") &&
             !/\b(?:unknown|requires[_ ]review|expired|closed|tbd)\b/i.test(
               deadlineDateVal
             );
           const isVerifiedRow =
-            rowVerifyStatus === "verified" || rowVerifyStatus === "partially_verified";
+            rowVerifyStatus === "verified" ||
+            rowVerifyStatus.startsWith("verified official source") ||
+            rowVerifyStatus.startsWith("verified (official") ||
+            rowVerifyStatus === "partially_verified" ||
+            rowVerifyStatus.startsWith("partially verified") ||
+            rowVerifyStatus.startsWith("retrieved secondary source");
 
           if (
             requirePrimaryWebpageRead &&
@@ -560,6 +706,24 @@ export async function verifyScholarshipDeliverable(params: {
         }
       }
     }
+  }
+
+  if (secondaryLabeledOfficialFindings.length > 0) {
+    issues.push({
+      code: "SCHOLARSHIP_SECONDARY_LABELED_OFFICIAL",
+      severity: "error",
+      message: `Workbook mislabels secondary aggregator listings as official primary sources: ${Array.from(new Set(secondaryLabeledOfficialFindings)).join(", ")}.`,
+      targetId: latestWorkbookArtifact.id,
+    });
+  }
+
+  if (inventedPercentageFindings.length > 0) {
+    issues.push({
+      code: "SCHOLARSHIP_INVENTED_PERCENTAGE_SCORE",
+      severity: "error",
+      message: `Workbook uses a percentage match score (${Array.from(new Set(inventedPercentageFindings)).join(", ")}) instead of a deterministic 0-100 relevance rank.`,
+      targetId: latestWorkbookArtifact.id,
+    });
   }
 
   if (

@@ -11,7 +11,11 @@ import {
   type ExtractedScholarshipRecord,
   type VerifiedScholarshipFinding,
 } from "@/core/scholarship/schemas";
-import { verifyScholarshipSourceAgainstEvidence } from "@/core/scholarship/source-verifier";
+import {
+  formatSourceClassificationLabel,
+  isOfficialAuthorityClassification,
+  verifyScholarshipSourceAgainstEvidence,
+} from "@/core/scholarship/source-verifier";
 import { sanitizeSpreadsheetCellValue } from "@/lib/artifacts/security";
 import type { StudentProfile } from "@/templates/scholarship-discovery/profile-schema";
 import {
@@ -97,6 +101,54 @@ function formatCriterionSummary(
   return `${criterion.status.toUpperCase()}: ${criterion.reason}`.slice(0, 480);
 }
 
+function formatApplicationAvailabilityLabel(status: string): string {
+  switch (status) {
+    case "open":
+      return "Open (Verified)";
+    case "expired":
+      return "Expired / Closed";
+    case "upcoming":
+      return "Upcoming";
+    case "requires_review":
+      return "Requires Review";
+    default:
+      return "Unknown";
+  }
+}
+
+function formatEligibilityAssessmentLabel(status: string): string {
+  switch (status) {
+    case "eligible":
+      return "Eligible";
+    case "potentially_eligible":
+      return "Potentially Eligible";
+    case "not_eligible":
+      return "Not Eligible";
+    default:
+      return "Unknown";
+  }
+}
+
+function formatEvidenceStatusLabel(source: VerifiedScholarshipFinding["source"]): string {
+  const isOfficial = isOfficialAuthorityClassification(source.classification);
+  switch (source.verificationStatus) {
+    case "verified":
+      return isOfficial
+        ? "Verified Official Source (Excerpt Matched)"
+        : "Retrieved Secondary Source (Excerpt Matched; Official Portal Unverified)";
+    case "partially_verified":
+      return isOfficial
+        ? "Partially Verified Official Source (Truncated)"
+        : "Retrieved Secondary Source (Truncated; Official Portal Unverified)";
+    case "requires_review":
+      return "Requires Review (Retrieved Source; Excerpt Unconfirmed)";
+    case "contradicted":
+      return "Contradicted Source Evidence";
+    default:
+      return "Unverified (Discovery Snippet Only)";
+  }
+}
+
 export function buildScholarshipWorkbookInput(params: {
   findings: readonly VerifiedScholarshipFinding[];
   filename?: string;
@@ -115,14 +167,16 @@ export function buildScholarshipWorkbookInput(params: {
       [
         safeCell("No qualifying scholarships verified"),
         safeCell("N/A"),
-        safeCell("N/A"),
-        safeCell("N/A"),
-        safeCell("unknown"),
-        safeCell("unknown"),
+        safeCell("Unknown"),
+        safeCell(inspectedSourcesFallback[0]?.url ?? "N/A"),
+        safeCell("Secondary / Unverified Domain"),
+        safeCell("Unknown"),
+        safeCell("Unknown"),
+        safeCell("Unknown"),
         safeCell(0),
         safeCell("None verified"),
         safeCell(zeroMatchSummaryNote),
-        safeCell("verified"),
+        safeCell("Unverified (No Qualifying Match)"),
       ],
     ];
 
@@ -145,9 +199,10 @@ export function buildScholarshipWorkbookInput(params: {
         ? inspectedSourcesFallback.map((src) => [
             safeCell("Checked candidate source"),
             safeCell(src.url),
-            safeCell("unknown"),
+            safeCell("Unknown"),
+            safeCell("Secondary / Unverified Domain"),
             safeCell(new Date().toISOString()),
-            safeCell("unverified"),
+            safeCell("Unverified (Checked Source; No Match)"),
             safeCell("No qualifying scholarship match verified."),
             safeCell(src.note),
           ])
@@ -155,9 +210,10 @@ export function buildScholarshipWorkbookInput(params: {
             [
               safeCell("No qualifying scholarships verified"),
               safeCell("N/A"),
-              safeCell("unknown"),
+              safeCell("Unknown"),
+              safeCell("Secondary / Unverified Domain"),
               safeCell(new Date().toISOString()),
-              safeCell("unverified"),
+              safeCell("Unverified (No Match)"),
               safeCell("No verified primary scholarship records extracted."),
               safeCell(zeroMatchSummaryNote),
             ],
@@ -185,18 +241,34 @@ export function buildScholarshipWorkbookInput(params: {
     });
   }
 
-  const shortlistRows = findings.map((f) => [
-    safeCell(f.extracted.name),
-    safeCell(f.extracted.provider),
-    safeCell(f.extracted.officialUrl ?? f.extracted.sourceUrl),
-    safeCell(f.deadline.parsedIsoDate ?? f.deadline.rawDeadline ?? "Unknown"),
-    safeCell(f.deadline.status),
-    safeCell(f.eligibility.overallStatus),
-    safeCell(f.ranking.totalScore),
-    safeCell(f.extracted.awardBenefit),
-    safeCell(`${f.deadline.reason} (${f.ranking.explanation})`.slice(0, 480)),
-    safeCell(f.source.verificationStatus),
-  ]);
+  const shortlistRows = findings.map((f) => {
+    const unresolvedList = [
+      ...f.eligibility.missingCriteria,
+      ...(f.deadline.status !== "open" ? [`Deadline: ${f.deadline.reason}`] : []),
+      ...(!f.source.officialUrl
+        ? ["Official provider/government application URL not independently verified."]
+        : []),
+    ];
+    const unresolvedNote =
+      unresolvedList.length > 0
+        ? `${unresolvedList.join(" | ")} (${f.ranking.explanation})`.slice(0, 480)
+        : `None identified (${f.ranking.explanation})`.slice(0, 480);
+
+    return [
+      safeCell(f.extracted.name),
+      safeCell(f.extracted.provider),
+      safeCell(f.source.officialUrl ?? "Unknown"),
+      safeCell(f.source.sourceUrl),
+      safeCell(formatSourceClassificationLabel(f.source.classification)),
+      safeCell(f.deadline.parsedIsoDate ?? f.deadline.rawDeadline ?? "Unknown"),
+      safeCell(formatApplicationAvailabilityLabel(f.deadline.status)),
+      safeCell(formatEligibilityAssessmentLabel(f.eligibility.overallStatus)),
+      safeCell(f.ranking.totalScore),
+      safeCell(f.extracted.awardBenefit),
+      safeCell(unresolvedNote),
+      safeCell(formatEvidenceStatusLabel(f.source)),
+    ];
+  });
 
   const eligibilityRows = findings.map((f) => [
     safeCell(f.extracted.name),
@@ -225,9 +297,10 @@ export function buildScholarshipWorkbookInput(params: {
   const sourcesRows = findings.map((f) => [
     safeCell(f.extracted.name),
     safeCell(f.source.sourceUrl),
-    safeCell(f.source.classification),
+    safeCell(f.source.officialUrl ?? "Unknown"),
+    safeCell(formatSourceClassificationLabel(f.source.classification)),
     safeCell(f.source.retrievedAt ?? "Not retrieved"),
-    safeCell(f.source.verificationStatus),
+    safeCell(formatEvidenceStatusLabel(f.source)),
     safeCell(f.extracted.supportingExcerpt),
     safeCell(
       f.mergedSourceUrls.length > 1

@@ -376,4 +376,87 @@ describe("Deduplication, Ranking, Source Authority, Workbook & Verifier", () => 
     expect(verifyRes.passed).toBe(true);
     expect(verifyRes.inspectedShortlistRows).toBe(1);
   });
+
+  it("QA-02 & QA-05: classifies indiascholarships.in as secondary aggregator, keeps Official Application URL as Unknown, uses integer rank, and blocks mislabeled workbooks", async () => {
+    const aggregatorUrl = "https://www.indiascholarships.in/gujarat-merit-scholarship";
+    const aggText = [
+      "Gujarat State Secondary Merit Listing 2026",
+      "Class 11 Science Gujarat students scoring 80%+. Annual income criteria mentioned; official portal at https://scholarships.gov.in/gujarat-portal.",
+      "Deadline details on portal.",
+    ].join("\n");
+
+    expect(classifyScholarshipSourceUrl(aggregatorUrl)).toBe("secondary_aggregator");
+
+    const evidence: EvidenceRecord[] = [makeEvidenceRow(RUN_ID, aggregatorUrl, aggText)];
+    const { rankedFindings } = buildVerifiedScholarshipFindings({
+      extractedRecords: [
+        {
+          ...FIXTURE_3_INCOME_UNKNOWN_POTENTIALLY_ELIGIBLE.record,
+          name: "Gujarat Secondary Aggregator Listing",
+          officialUrl: aggregatorUrl,
+          sourceUrl: aggregatorUrl,
+          supportingExcerpt: "Class 11 Science Gujarat students scoring 80%+",
+        },
+      ],
+      profile: SYNTHETIC_GUJARAT_CLASS11_PROFILE,
+      evidence,
+      runId: RUN_ID,
+      now: SYNTHETIC_REFERENCE_NOW,
+    });
+
+    expect(rankedFindings[0].source.classification).toBe("secondary_aggregator");
+    // Unretrieved gov portal must NEVER be promoted into officialUrl; secondary URL must NEVER be promoted either
+    expect(rankedFindings[0].source.officialUrl).toBeNull();
+
+    const wbInput = buildScholarshipWorkbookInput({ findings: rankedFindings });
+    const row = wbInput.sheets[0].rows[0];
+    expect(row[2]).toBe("Unknown"); // Official Application URL
+    expect(row[3]).toBe(aggregatorUrl); // Research Source URL
+    expect(row[4]).toBe("Secondary Listing (Aggregator)");
+    expect(typeof row[8]).toBe("number"); // Integer Relevance Rank (0-100), not "%"
+    expect(String(row[11])).toMatch(/^Retrieved Secondary Source/);
+
+    // Now test verification rejection if secondary aggregator is mislabeled as official or uses "85%"
+    const badWbInput = buildScholarshipWorkbookInput({ findings: rankedFindings });
+    badWbInput.sheets[0].rows[0][2] = aggregatorUrl; // Placed secondary URL into Official Application URL
+    badWbInput.sheets[0].rows[0][8] = "85%" as unknown as number;
+    badWbInput.sheets[0].rows[0][11] = "Verified via primary source description";
+
+    const { buffer: badBuffer } = await buildWorkbookBuffer(badWbInput);
+    const badRef = `${OWNER_ID}/${RUN_ID}/bad-qa02-qa05.xlsx`;
+    const badArtifact: ArtifactRecord = {
+      id: crypto.randomUUID(),
+      run_id: RUN_ID,
+      owner_id: OWNER_ID,
+      file_name: SCHOLARSHIP_WORKBOOK_FILENAME,
+      file_format: "xlsx",
+      mime_type:
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      storage_reference: badRef,
+      file_size: badBuffer.byteLength,
+      status: "ready",
+      created_at: SYNTHETIC_REFERENCE_NOW.toISOString(),
+    };
+    const badStorage = createInMemoryArtifactStorage(
+      [badArtifact],
+      new Map([[badRef, new Uint8Array(badBuffer)]])
+    );
+
+    const badVerify = await verifyScholarshipDeliverable({
+      ownerId: OWNER_ID,
+      runId: RUN_ID,
+      artifacts: [badArtifact],
+      artifactStorage: badStorage,
+      evidence,
+      verifiedFindings: rankedFindings,
+    });
+
+    expect(badVerify.passed).toBe(false);
+    expect(
+      badVerify.issues.some((i) => i.code === "SCHOLARSHIP_SECONDARY_LABELED_OFFICIAL")
+    ).toBe(true);
+    expect(
+      badVerify.issues.some((i) => i.code === "SCHOLARSHIP_INVENTED_PERCENTAGE_SCORE")
+    ).toBe(true);
+  });
 });

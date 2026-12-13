@@ -18,9 +18,10 @@ async function WorkspaceContent({
   const result = await loadWorkspacePageForSession(agentId, selectedRunId);
 
   if (result.status === "ready") {
+    const workspaceKey = `${agentId}:${selectedRunId ?? "new"}:${result.data.selectedRun?.updatedAt ?? "none"}`;
     return (
       <PageContainer fullWidth>
-        <AgentWorkspace initialData={result.data} />
+        <AgentWorkspace key={workspaceKey} initialData={result.data} />
       </PageContainer>
     );
   }

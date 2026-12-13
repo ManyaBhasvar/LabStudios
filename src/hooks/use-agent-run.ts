@@ -9,6 +9,7 @@ import {
   isPermanentRunErrorStatus,
   isRunAdvanceableStatus,
   isRunTerminalStatus,
+  listRunsForAgent,
   pauseRunRequest,
   resumeRunRequest,
   RunApiClientError,
@@ -108,6 +109,106 @@ export function useAgentRun(params: {
       activeRunAbortRef.current?.abort();
     };
   }, [clearScheduledAdvance]);
+
+  // QA-03: Revalidate reopened run metadata/status from authoritative no-store API
+  // on initial mount or RSC prop changes (guards against Next.js client Router Cache
+  // serving an older active snapshot after client-side navigation from History).
+  // Never auto-starts or auto-resumes execution.
+  useEffect(() => {
+    const expectedEpoch = epochRef.current;
+    let cancelled = false;
+
+    void listRunsForAgent(agentId)
+      .then((freshList) => {
+        if (
+          cancelled ||
+          !mountedRef.current ||
+          epochRef.current !== expectedEpoch ||
+          inFlightAdvanceRef.current
+        ) {
+          return;
+        }
+        setRuns(freshList);
+      })
+      .catch(() => {});
+
+    const targetRunId = initialSelectedRun?.id;
+    if (!targetRunId) {
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    void fetchRunDetail(targetRunId)
+      .then((fresh) => {
+        if (
+          cancelled ||
+          !mountedRef.current ||
+          epochRef.current !== expectedEpoch ||
+          inFlightAdvanceRef.current
+        ) {
+          return;
+        }
+        commitRunToState(fresh);
+      })
+      .catch(() => {
+        // Keep initial SSR data intact if transient network error occurs
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    agentId,
+    commitRunToState,
+    initialSelectedRun?.id,
+    initialSelectedRun?.updatedAt,
+  ]);
+
+  // QA-01: Watch pending pause/stop settlements when no client advance fetch holds the loop
+  // (e.g., after a browser refresh while an in-flight operation settles or lease expires).
+  useEffect(() => {
+    if (
+      !selectedRun ||
+      selectedRun.status !== "running" ||
+      !selectedRun.cancellationRequested ||
+      isAdvancing ||
+      pendingControlAction !== null
+    ) {
+      return;
+    }
+
+    const targetRunId = selectedRun.id;
+    const expectedEpoch = epochRef.current;
+    const timer = setInterval(() => {
+      if (
+        !mountedRef.current ||
+        epochRef.current !== expectedEpoch ||
+        inFlightAdvanceRef.current
+      ) {
+        return;
+      }
+      void fetchRunDetail(targetRunId)
+        .then((latest) => {
+          if (mountedRef.current && epochRef.current === expectedEpoch) {
+            commitRunToState(latest);
+            if (latest.status === "paused") {
+              setStatusNotice("Execution paused. Committed progress is preserved.");
+            }
+          }
+        })
+        .catch(() => {});
+    }, 1200);
+
+    return () => {
+      clearInterval(timer);
+    };
+  }, [
+    commitRunToState,
+    isAdvancing,
+    pendingControlAction,
+    selectedRun,
+  ]);
 
   const scheduleNextAdvance = useCallback(
     (runId: string, delayMs: number, expectedEpoch: number) => {

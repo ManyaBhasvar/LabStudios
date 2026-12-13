@@ -50,6 +50,7 @@ export function RecentActivity({
                 <div className="flex flex-wrap items-center gap-2">
                   <Link
                     href={`/workspace/${run.agentId}?runId=${run.id}`}
+                    prefetch={false}
                     className="text-sm font-medium text-foreground underline-offset-4 hover:text-primary-text hover:underline"
                   >
                     {run.agentName}
@@ -89,6 +90,7 @@ export function RecentActivity({
                 </div>
                 <Link
                   href={`/workspace/${run.agentId}?runId=${run.id}`}
+                  prefetch={false}
                   className={buttonVariants({ variant: "outline", size: "sm" })}
                 >
                   <span>Open Run</span>

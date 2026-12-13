@@ -113,6 +113,25 @@ export async function getWorkspaceRunForOwner(
   runId: string,
   deps: RunServiceDeps = {}
 ): Promise<WorkspaceRunDetail> {
+  if (UUID_REGEX.test(runId)) {
+    const client = deps.client ?? createServerSupabaseClient();
+    const existing = await getRunForOwner(client, ownerId, runId);
+    if (existing && existing.status === "running" && existing.cancellation_requested) {
+      const hasActiveLease = Boolean(
+        existing.execution_lease_token &&
+          existing.execution_lease_expires_at &&
+          Date.parse(existing.execution_lease_expires_at) > Date.now()
+      );
+      if (!hasActiveLease) {
+        const { orchestrator } = getOrchestrator({ ...deps, client });
+        await orchestrator.reconcileStaleCancellationIfLeaseExpired(
+          runId,
+          ownerId
+        );
+      }
+    }
+    return buildWorkspaceRunDetail(client, ownerId, runId);
+  }
   const client = deps.client ?? createServerSupabaseClient();
   return buildWorkspaceRunDetail(client, ownerId, runId);
 }
@@ -304,6 +323,7 @@ export async function pauseWorkspaceRun(
   }
 
   await orchestrator.requestPause(runId, ownerId);
+  await orchestrator.reconcileStaleCancellationIfLeaseExpired(runId, ownerId);
   return buildWorkspaceRunDetail(client, ownerId, runId);
 }
 
@@ -356,6 +376,7 @@ export async function stopWorkspaceRun(
   }
 
   await orchestrator.requestStop(runId, ownerId);
+  await orchestrator.reconcileStaleCancellationIfLeaseExpired(runId, ownerId);
   return buildWorkspaceRunDetail(client, ownerId, runId);
 }
 

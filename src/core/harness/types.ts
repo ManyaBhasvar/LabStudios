@@ -164,6 +164,11 @@ export interface RunTaskState {
   adaptationHistory?: AdaptationHistoryEntry[];
   rejectedApprovalHashes?: string[];
   latestVerificationReport?: Record<string, unknown> | null;
+  lastCompletionRejectionState?: {
+    fingerprint: string;
+    consecutiveUnchangedCount: number;
+    replanAttemptedForFingerprint: boolean;
+  } | null;
 }
 
 export interface StartRunInput {

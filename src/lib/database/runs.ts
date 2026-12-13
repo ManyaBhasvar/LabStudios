@@ -377,3 +377,72 @@ export async function requestRunCancellationForOwner(
 
   return assertRecordOwnership(data as RunRecord, validOwnerId);
 }
+
+/**
+ * Resolves the latest explicit cancellation intent ("paused" vs "stopped")
+ * recorded in run_events by request_run_cancellation, defaulting conservatively
+ * to "stopped" when no pause intent is found.
+ */
+export async function resolveRequestedCancellationTargetForOwner(
+  client: SupabaseClient,
+  ownerId: string,
+  runId: string,
+  fallbackTarget: "paused" | "stopped" = "stopped"
+): Promise<"paused" | "stopped"> {
+  const validOwnerId = assertValidOwnerId(ownerId);
+  const ownedRun = await getRunForOwner(client, validOwnerId, runId);
+  if (!ownedRun) {
+    return fallbackTarget;
+  }
+
+  const { data, error } = await client
+    .from("run_events")
+    .select("event_type, metadata")
+    .eq("run_id", runId)
+    .in("event_type", ["cancellation_requested", "run_paused", "run_stopped"])
+    .order("event_sequence", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (error || !data) {
+    return fallbackTarget;
+  }
+
+  const row = data as {
+    event_type?: string;
+    metadata?: Record<string, unknown> | null;
+  };
+  if (row.event_type === "run_paused") {
+    return "paused";
+  }
+  if (row.event_type === "run_stopped") {
+    return "stopped";
+  }
+  const target = row.metadata?.target_status;
+  return target === "paused" ? "paused" : target === "stopped" ? "stopped" : fallbackTarget;
+}
+
+/**
+ * Clears runs.cancellation_requested after an in-flight pause/stop has settled
+ * cleanly via commit_run_advance (which does not mutate cancellation_requested).
+ */
+export async function clearRunCancellationFlagForOwner(
+  client: SupabaseClient,
+  ownerId: string,
+  runId: string
+): Promise<RunRecord | null> {
+  const validOwnerId = assertValidOwnerId(ownerId);
+  const { data, error } = await client
+    .from("runs")
+    .update({ cancellation_requested: false })
+    .eq("id", runId)
+    .eq("owner_id", validOwnerId)
+    .select("*")
+    .maybeSingle();
+
+  if (error) {
+    throw sanitizeDatabaseError(error);
+  }
+
+  return data ? assertRecordOwnership(data as RunRecord, validOwnerId) : null;
+}

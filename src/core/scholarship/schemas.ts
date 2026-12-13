@@ -12,14 +12,16 @@ export const SCHOLARSHIP_WORKBOOK_SHEETS = [
 export const SCHOLARSHIP_SHORTLIST_COLUMNS = [
   "Scholarship Name",
   "Provider / Organization",
-  "Official URL",
+  "Official Application URL",
+  "Research Source URL",
+  "Source Classification",
   "Application Deadline",
-  "Deadline Status",
-  "Overall Eligibility",
-  "Match Score",
+  "Application Availability",
+  "Eligibility Assessment",
+  "Relevance Rank (0-100)",
   "Award / Benefit",
-  "Application Status Note",
-  "Verification Status",
+  "Missing / Unresolved Conditions",
+  "Evidence Status",
 ] as const;
 
 export const SCHOLARSHIP_ELIGIBILITY_COLUMNS = [
@@ -36,10 +38,11 @@ export const SCHOLARSHIP_ELIGIBILITY_COLUMNS = [
 
 export const SCHOLARSHIP_SOURCES_COLUMNS = [
   "Scholarship Name",
-  "Source URL",
+  "Research Source URL",
+  "Official Application URL",
   "Source Classification",
   "Retrieved At",
-  "Verification Status",
+  "Evidence Status",
   "Supporting Excerpt",
   "Notes",
 ] as const;

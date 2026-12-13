@@ -125,6 +125,7 @@ export function HistoryRow({ entry }: { entry: RunHistoryEntryDto }) {
 
         <Link
           href={`/workspace/${entry.agentId}?runId=${entry.id}`}
+          prefetch={false}
           className={buttonVariants({
             variant: isResumable ? "default" : "outline",
             size: "sm",
