@@ -1,7 +1,6 @@
 import Link from "next/link";
 import { ArrowRight, GraduationCap, ShieldCheck, Workflow } from "lucide-react";
 import { ThemeToggle } from "@/components/layout/theme-toggle";
-import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
 import { APP_IDENTITY } from "@/lib/app-config";
 
@@ -43,28 +42,12 @@ export default function HomePage() {
         </div>
 
         <div className="flex items-center gap-2.5">
-          <Badge
-            variant="outline"
-            className="hidden h-7 rounded-full border-border bg-secondary px-2.5 font-mono text-xs text-muted-foreground sm:inline-flex"
-          >
-            {APP_IDENTITY.event} — {APP_IDENTITY.problemStatement}
-          </Badge>
           <ThemeToggle />
         </div>
       </header>
 
       <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col justify-center gap-8 px-4 py-12 sm:px-6 lg:py-16">
         <section className="flex flex-col items-start gap-5 rounded-lg border border-border bg-card p-6 sm:p-8">
-          <Badge
-            variant="outline"
-            className="h-6 gap-1.5 rounded-full border-border bg-secondary px-2.5 text-xs font-medium text-foreground"
-          >
-            <span className="size-1.5 rounded-full bg-indigo" aria-hidden="true" />
-            <span>
-              {APP_IDENTITY.event} · {APP_IDENTITY.problemStatement}
-            </span>
-          </Badge>
-
           <div className="flex flex-col gap-2">
             <h1 className="text-2xl font-semibold tracking-[-0.02em] text-foreground sm:text-3xl">
               {APP_IDENTITY.name}
@@ -120,7 +103,7 @@ export default function HomePage() {
 
         <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4 text-xs text-muted-foreground">
           <span>
-            {APP_IDENTITY.event} · Next.js App Router, TypeScript, Tailwind CSS,
+            {APP_IDENTITY.name} · Next.js App Router, TypeScript, Tailwind CSS,
             and shadcn/ui.
           </span>
           <span className="font-mono">Shared Dynamic AI Harness</span>
