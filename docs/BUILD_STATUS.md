@@ -2,7 +2,7 @@
 
 **Project:** Dynamic AI Agent Studio  
 **Event:** Edvinci AI Hackathon 2026 — Problem Statement PS-04  
-**Last Updated:** 2026-12-12
+**Last Updated:** 2026-12-13
 
 ---
 
@@ -22,7 +22,8 @@
 | Checkpoint 10 | Application Layout, Dashboard, Navigation & Design System | Completed | App Shell (`AppSidebar`, `MobileNavigation`, `AppHeader`, `PageContainer`), server-only workspace read model, `/dashboard`, `/agents`, `/templates`, OKLCH semantic + motion tokens, Anime.js `5.0.1`, shadcn primitives, `PRODUCT.md`/`DESIGN.md`/`Context.md`/`Changelog.md`, WCAG AA contrast polish, `impeccable detect` clean scans, and Playwright multi-viewport & workspace isolation tests |
 | Checkpoint 11 | Functional No-Code Agent Studio & Scholarship Template Setup | Completed | Owner-scoped APIs (`/api/agents`, `/api/agents/[id]`, `/api/templates/scholarship-discovery/instantiate`), 3-panel Studio (`/studio/new`, `/studio/[id]`), Scholarship profile & `Load Sample Profile` setup (`/templates/scholarship-discovery`), shadcn form primitives, optimistic concurrency (`409`), privileged override rejection (`400`), template guardrails, connected Dashboard/Agents/Templates actions, unit + DB integration (`test:integration:agent-studio`) + Playwright E2E passing |
 | Checkpoint 12 | Agent Workspace, Run APIs & Live Dynamic Harness Inspector | Completed | Owner-scoped Run APIs (`/api/runs`, `/api/runs/[id]`, `/events`, `/advance`, `/pause`, `/resume`, `/stop`, `/input`), 3-panel `/workspace/[id]` & Harness Inspector (`Config`, `Intel`, `Usage`, `Verify`), `tabs`/`progress`/`scroll-area`, single live Scholarship Workspace run (`4` steps, `45.0s` / `50.58s` E2E, Harness `v5`, `4` compactions, `6` evidence records, `scholarship-discovery-results.xlsx`), `impeccable detect` clean scans (`0` findings), unit (`6/6`) + DB integration (`test:integration:run-workspace`) + Playwright (`10/10`) passing |
-| Checkpoint 13+ | Interactive Approvals UI, Artifact Downloads & History View | Not Started | Deferred to subsequent checkpoint |
+| Checkpoint 13 | Interactive Approvals, Artifact Downloads & Run History | Completed | Approval APIs (`/api/runs/[id]/approvals`, `/decision`), `ApprovalCard` + `ApprovalConfirmationDialog`, exact `delete_artifact` execution & rejection preservation, private Storage downloads (`/api/artifacts/[artifactId]/download` for `.xlsx` & `.md`, `410` on deleted), `/history` + filters + immutable snapshot retention, Dashboard/nav links, `impeccable detect` (`exit=0`), unit (`149/149`), DB/Storage integration (`test:integration:approvals-artifacts-history`), and Playwright (`11/11`) passing |
+| Checkpoint 14+ | Full Integration Evaluation & Final Submission Preparation | Not Started | Deferred to subsequent checkpoint |
 
 ---
 
@@ -78,16 +79,28 @@
 
 ## Verification & Test Results
 
-- **Lint & Typecheck (`npm run lint`, `npm run typecheck`):** Passed with `0` errors on final Checkpoint 12 code.
-- **Unit Tests (`npm run test`):** `29` test files, `143` tests passed (including `tests/unit/runs/run-workspace.test.ts` — `6/6`).
-- **Database Integration (`npm run test:integration`, `npm run test:integration:agent-studio`, `npm run test:integration:run-workspace`, `npm run test:integration:scholarship`):** All suites passed against live Supabase PostgreSQL & Private Storage (`2/2`, `1/1`, `1/1` in `27.7s`, and `1/1` in `14.4s`).
-- **Controlled Evaluation (`npm run test:evaluation`):** `11/11` tests passed (Basic vs Dynamic `1`–`8`, Recovery `R01`–`R08`, Verification/Safety `V01`–`V06`/`S01`–`S06`, Scholarship `T01`–`T10`).
-- **Impeccable Detector (`npx impeccable detect`):** Static `src/` scan (`255` files) exited `0`; rendered CDP scans (`npx impeccable detect --cdp 9222 --no-advisory --json`) on populated `/workspace/[id]` exited `0` (`[]` findings) on both `1280×800` desktop and `390×844` mobile viewports.
-- **Production Build & Playwright E2E (`npm run build`, `npm run test:e2e`):** `next build` (`16.5.1` Turbopack) compiled all `16` routes cleanly; `10/10` Chromium Playwright tests passed (`28.2s`) covering custom & template agent flows, `/workspace/[id]` composer validation, live DB run creation, Pause/Stop/reload persistence, clarification submission via `/api/runs/[id]/input`, `awaiting_approval` barrier display, completed Inspector tabs (`Config`, `Intel`, `Usage`, `Verify`), cross-session isolation, mobile `390×844` tabs, and zero console/page errors.
+- **Lint & Typecheck (`npm run lint`, `npm run typecheck`):** Passed with `0` errors on final Checkpoint 13 code.
+- **Unit Tests (`npm run test`):** `30` test files, `149` tests passed (including `tests/unit/approvals/approvals-artifacts-history.test.ts` — `6/6` and `tests/unit/runs/run-workspace.test.ts` — `6/6`).
+- **Database & Storage Integration (`test:integration`, `test:integration:artifacts`, `test:integration:recovery`, `test:integration:verification-safety`, `test:integration:run-workspace`, `test:integration:approvals-artifacts-history`):** All suites passed against live Supabase PostgreSQL & private Storage (`2/2`, `1/1`, `1/1`, `1/1`, `1/1`, and `1/1` in `14.98s`).
+- **Controlled Evaluation (`npm run test:evaluation`):** `11/11` tests passed (`4.75s`).
+- **Impeccable Detector (`npx impeccable detect`):** Static `src/` scan (`276` files) exited `0`; rendered CDP scans (`npx impeccable detect --cdp 9222 --no-advisory --json`) exited `0` (`[]` findings) on both `1280×800` desktop and `390×844` mobile across `/history` and populated approval `/workspace/[id]`.
+- **Production Build & Playwright E2E (`npm run build`, `npm run test:e2e`):** `next build` (`16.5.1` Turbopack) compiled all `17` routes cleanly; `11/11` Chromium Playwright tests passed (`45.7s`), covering full Checkpoint 13 Scenarios A–F (rejection preservation & reload persistence, confirmation dialog focus/Escape & exact deletion with replay `409` / download `410` enforcement, browser XLSX download verified by ExcelJS across all 3 worksheets, browser Markdown UTF-8 download verification, `/history` filtering + immutable snapshot reopening + Dashboard `"Open Run"`/`"View History"` links, cross-session security isolation, `390×844`/`768×1024`, `prefers-reduced-motion`, and zero console/hydration errors).
+
+---
+
+## Checkpoint 13 — Implemented Scope
+
+- **Interactive Human Approvals (`src/lib/approvals/{schemas,approval-read-model,approval-api-service}.ts`, `src/app/api/runs/[id]/approvals/`, `src/components/approvals/`):**
+  - `GET /api/runs/[id]/approvals` & `POST /api/runs/[id]/approvals/[approvalId]/decision` enforce `das_demo_session` ownership, `validateRequestOrigin`, strict payload validation rejecting privileged keys, expiration enforcement, non-disclosing `404` isolation, and atomic replay/concurrency `409` protection.
+  - Reuses `HumanApprovalEngine` and `ProtectedActionExecutor` so **Reject** preserves the artifact and records the rejected action hash, **Review and Approve** requires confirmation in an accessible dialog (`Cancel (Keep Artifact)` focused initially), and **Confirm Permanent Deletion** executes `delete_artifact` once against private Storage (`outcome_unknown` pauses safely for manual verification). `SafetyPanel` displays read-only `ApprovalHistory`.
+- **Private Artifact Downloads (`src/lib/artifacts/download-service.ts`, `src/app/api/artifacts/[artifactId]/download/route.ts`, `src/components/artifacts/`):**
+  - Authorized downloads return `.xlsx` and `.md` bytes from private Supabase Storage (`artifacts` bucket remains private) with sanitized `Content-Disposition: attachment` headers, `nosniff`, `Cache-Control: private, no-store`, `410` rejection for `deleted` rows, and preserved deleted metadata without download controls.
+- **Persistent Run History & Dashboard Links (`src/lib/runs/history-read-model.ts`, `src/app/(app)/history/`, `src/components/history/`, `src/components/layout/navigation.ts`, `src/components/dashboard/recent-activity.tsx`):**
+  - Added `Activity → History` (`/history`) and `Build → Agent Studio` (`/studio/new`), owner-scoped agent/status/search filters + `"Load More Runs"`, immutable `agent_definition_snapshot` metadata preservation, non-auto-restarting historical reopening (`/workspace/[id]?runId=...`), and Dashboard `"View History"` / `"Open Run"` links.
 
 ---
 
 ## Known Limitations
 
-1. **Deferred Checkpoint 13+ Scope:** Interactive human-approval decision UI & protected deletion execution controls (`awaiting_approval` action buttons), private artifact download endpoints/buttons, and dedicated run History page remain deferred to Checkpoint 13.
-2. **Unrelated Working-Tree Files Preserved:** Pre-existing uncommitted local files (`.env.example`, `components.json`, `src/lib/{client,middleware,server}.ts`) remain unstaged and untouched outside Checkpoint 12 commits.
+1. **Future Checkpoints Scope:** Full end-to-end user benchmarking and final hackathon submission materials remain deferred to subsequent checkpoints.
+2. **Unrelated Working-Tree Files Preserved:** Pre-existing uncommitted local files (`.env.example`, `components.json`, `src/lib/{client,middleware,server}.ts`) remain unstaged and untouched outside Checkpoint 13 commits.

@@ -37,7 +37,7 @@ function describeRunState(
     case "awaiting_input":
       return "Agent requested user clarification before taking its next action.";
     case "awaiting_approval":
-      return "Protected action requires explicit human authorization (Checkpoint 13). Auto-advancement is safely halted without bypassing approvals.";
+      return "Protected action requires explicit human authorization. Auto-advancement is safely halted without bypassing approvals.";
     case "completed":
       return "Execution satisfied verification gates and finished cleanly.";
     case "partially_completed":

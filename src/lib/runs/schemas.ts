@@ -8,6 +8,7 @@ import type {
   EvidenceCategory,
   VerificationStatus,
 } from "@/core/verification/schemas";
+import type { WorkspaceApprovalRecordDto } from "@/lib/approvals/schemas";
 import type { ArtifactStatus } from "@/types/artifact";
 import type { VerificationStatus as EvidenceRowStatus } from "@/types/evidence";
 import type { RunStatus } from "@/types/run";
@@ -281,8 +282,15 @@ export interface WorkspaceApprovalSummary {
   approvalId: string | null;
   toolId: string;
   targetResource: string;
+  targetFileName: string | null;
+  targetFileFormat: string | null;
   summary: string;
+  requestReason: string | null;
+  consequenceSummary: string | null;
   status: string;
+  executionStatus: string | null;
+  outcomeSummary: string | null;
+  requiresManualReview: boolean;
   expiresAt: string | null;
   requestedAt: string;
 }
@@ -340,6 +348,7 @@ export interface WorkspaceRunDetail {
   verification: WorkspaceVerificationSummary | null;
   safety: WorkspaceSafetySummary;
   artifacts: WorkspaceArtifactDto[];
+  approvals: WorkspaceApprovalRecordDto[];
   pendingQuestion: {
     question: string;
     requestedAt: string;

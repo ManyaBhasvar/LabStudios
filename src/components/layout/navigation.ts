@@ -1,5 +1,5 @@
 import type { LucideIcon } from "lucide-react";
-import { Bot, LayoutDashboard, LayoutGrid } from "lucide-react";
+import { Bot, History, LayoutDashboard, LayoutGrid, PlusSquare } from "lucide-react";
 
 export interface NavItem {
   label: string;
@@ -35,10 +35,27 @@ export const APP_NAVIGATION_GROUPS: readonly NavGroup[] = [
         description: "Configured agents in your workspace",
       },
       {
+        label: "Agent Studio",
+        href: "/studio/new",
+        icon: PlusSquare,
+        description: "Create and customize no-code agents",
+      },
+      {
         label: "Templates",
         href: "/templates",
         icon: LayoutGrid,
         description: "Reusable verified agent templates",
+      },
+    ],
+  },
+  {
+    group: "Activity",
+    items: [
+      {
+        label: "History",
+        href: "/history",
+        icon: History,
+        description: "Persisted run history and deliverables",
       },
     ],
   },
@@ -52,6 +69,10 @@ export const ROUTE_TITLES: Record<string, { title: string; subtitle: string }> =
   "/agents": {
     title: "My Agents",
     subtitle: "Configured agents in this workspace",
+  },
+  "/history": {
+    title: "History",
+    subtitle: "Persisted run timelines, verification records, and deliverables",
   },
   "/templates/scholarship-discovery": {
     title: "Configure Scholarship Discovery Agent",

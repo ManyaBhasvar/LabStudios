@@ -25,7 +25,7 @@ export function ExecutionControls({
 }: {
   run: WorkspaceRunDetail;
   isAdvancing: boolean;
-  pendingAction: "pause" | "resume" | "stop" | "input" | null;
+  pendingAction: "pause" | "resume" | "stop" | "input" | "approval" | null;
   onPause: () => void;
   onResume: () => void;
   onStop: () => void;

@@ -152,6 +152,7 @@ export function HarnessInspector({
               <SafetyPanel
                 safety={run.safety}
                 pendingApproval={run.pendingApproval}
+                approvals={run.approvals}
               />
             </TabsContent>
           </ScrollArea>

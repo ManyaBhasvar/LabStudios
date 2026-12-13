@@ -1,7 +1,9 @@
 "use client";
 
 import { Lock, ShieldCheck } from "lucide-react";
+import { ApprovalHistory } from "@/components/approvals/approval-history";
 import { Badge } from "@/components/ui/badge";
+import type { WorkspaceApprovalRecordDto } from "@/lib/approvals/schemas";
 import type {
   WorkspaceApprovalSummary,
   WorkspaceSafetySummary,
@@ -10,9 +12,11 @@ import type {
 export function SafetyPanel({
   safety,
   pendingApproval,
+  approvals = [],
 }: {
   safety: WorkspaceSafetySummary;
   pendingApproval: WorkspaceApprovalSummary | null;
+  approvals?: readonly WorkspaceApprovalRecordDto[];
 }) {
   const totalBlocked =
     safety.policyViolationCount + safety.unsafeActionsBlockedCount;
@@ -72,6 +76,8 @@ export function SafetyPanel({
           ))}
         </ul>
       ) : null}
+
+      <ApprovalHistory approvals={approvals} />
     </div>
   );
 }

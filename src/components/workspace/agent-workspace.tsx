@@ -65,6 +65,7 @@ export function AgentWorkspace({
     resumeRun,
     stopRun,
     submitInput,
+    submitApprovalDecision,
     refreshSelectedRun,
   } = useAgentRun({
     agentId: initialData.agent.id,
@@ -147,7 +148,11 @@ export function AgentWorkspace({
             run={selectedRun}
             isAdvancing={isAdvancing}
             isControlPending={pendingControlAction !== null}
+            isApprovalSubmitting={pendingControlAction === "approval"}
             onResume={() => void resumeRun()}
+            onApprovalDecision={async (approvalId, decision, reason) => {
+              await submitApprovalDecision(approvalId, decision, reason);
+            }}
           />
 
           {selectedRun.status === "awaiting_input" &&
@@ -161,7 +166,11 @@ export function AgentWorkspace({
 
           <ResultSummary run={selectedRun} />
 
-          <ArtifactSummary artifacts={selectedRun.artifacts} />
+          <ArtifactSummary
+            artifacts={selectedRun.artifacts}
+            verification={selectedRun.verification}
+            onArtifactUnavailable={() => void refreshSelectedRun()}
+          />
 
           <ExecutionPlan
             plan={selectedRun.plan}

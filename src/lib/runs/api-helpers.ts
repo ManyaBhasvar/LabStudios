@@ -34,7 +34,7 @@ export function runJsonNoCache<T>(body: T, status: number): NextResponse<T> {
 }
 
 export async function requireAuthenticatedRunOwner(request: Request): Promise<
-  | { ok: true; ownerId: string }
+  | { ok: true; ownerId: string; rawToken: string }
   | { ok: false; response: NextResponse }
 > {
   const originCheck = validateRequestOrigin(request);
@@ -54,7 +54,7 @@ export async function requireAuthenticatedRunOwner(request: Request): Promise<
   const cookieStore = await cookies();
   const rawToken = cookieStore.get(DEMO_SESSION_COOKIE_NAME)?.value;
   const verification = await verifySignedDemoSession(rawToken);
-  if (!verification.valid) {
+  if (!verification.valid || !rawToken) {
     return {
       ok: false,
       response: runJsonNoCache(
@@ -71,6 +71,7 @@ export async function requireAuthenticatedRunOwner(request: Request): Promise<
   return {
     ok: true,
     ownerId: verification.session.ownerId,
+    rawToken,
   };
 }
 

@@ -612,26 +612,32 @@ test.describe("Checkpoint 12 Agent Workspace & Dynamic Harness Inspector", () =>
       await page
         .getByLabel("Your Response")
         .fill("Yes, keep need-based schemes flagged for review.");
-      // Intercept ONLY /advance after /input succeeds so test stays deterministic without calling external Gemini
+      // Capture /input response synchronously so /advance mock never races with unroute()
+      let capturedInputRun: Record<string, unknown> | null = null;
       await page.route(`**/api/runs/${inputRun!.id}/advance`, async (route) => {
-        const latestRes = await page.request.get(`/api/runs/${inputRun!.id}`);
-        const latestJson = (await latestRes.json()) as {
-          run: Record<string, unknown>;
-        };
         await route.fulfill({
           status: 200,
           contentType: "application/json",
           body: JSON.stringify({
             outcome: "paused",
             message: "Fixture pause after input verification.",
-            run: {
-              ...latestJson.run,
-              status: "paused",
-            },
+            run: capturedInputRun
+              ? { ...capturedInputRun, status: "paused" }
+              : { id: inputRun!.id, status: "paused" },
           }),
         });
       });
+      const inputResponsePromise = page.waitForResponse(
+        (res) =>
+          res.url().includes(`/api/runs/${inputRun!.id}/input`) &&
+          res.request().method() === "POST"
+      );
       await page.getByRole("button", { name: "Submit Clarification" }).click();
+      const inputRes = await inputResponsePromise;
+      const inputJson = (await inputRes.json()) as {
+        run: Record<string, unknown>;
+      };
+      capturedInputRun = inputJson.run;
       await expect(
         page.getByText("input_received").first()
       ).toBeVisible({ timeout: 15_000 });
@@ -645,10 +651,10 @@ test.describe("Checkpoint 12 Agent Workspace & Dynamic Harness Inspector", () =>
         page.getByText("Waiting for Human Approval")
       ).toBeVisible();
       await expect(
-        page.getByText(/Checkpoint 13 required|Checkpoint 13/i).first()
+        page.getByText(/Auto-advancement has halted cleanly/i)
       ).toBeVisible();
 
-      // C) Switch to completed run and inspect full Harness Inspector + Artifact Summary (no download button)
+      // C) Switch to completed run and inspect full Harness Inspector + Artifact Summary
       await page
         .getByRole("button", { name: /Verify scholarships and create workbook/i })
         .click();
@@ -656,7 +662,7 @@ test.describe("Checkpoint 12 Agent Workspace & Dynamic Harness Inspector", () =>
         page.getByText("scholarship-discovery-results.xlsx")
       ).toBeVisible();
       await expect(
-        page.getByText("Downloads enabled in Checkpoint 13")
+        page.getByRole("button", { name: "Download Excel" })
       ).toBeVisible();
       await expect(page.getByText("25%")).toBeVisible();
       await expect(page.getByText("v1 → v2")).toBeVisible();

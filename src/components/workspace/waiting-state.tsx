@@ -1,6 +1,7 @@
 "use client";
 
 import { AlertTriangle, PauseCircle, Play, ShieldAlert } from "lucide-react";
+import { ApprovalCard } from "@/components/approvals/approval-card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -10,14 +11,56 @@ export function WaitingStatePanel({
   run,
   isAdvancing,
   isControlPending,
+  isApprovalSubmitting = false,
   onResume,
+  onApprovalDecision,
 }: {
   run: WorkspaceRunDetail;
   isAdvancing: boolean;
   isControlPending: boolean;
+  isApprovalSubmitting?: boolean;
   onResume: () => void;
+  onApprovalDecision?: (
+    approvalId: string,
+    decision: "approved" | "rejected",
+    reason?: string
+  ) => Promise<void> | void;
 }) {
+  const actionableApproval =
+    run.approvals.find((a) => a.status === "pending") ??
+    run.approvals.find(
+      (a) =>
+        a.requiresManualReview ||
+        a.executionStatus === "outcome_unknown" ||
+        a.executionStatus === "failed"
+    ) ??
+    null;
+
+  if (actionableApproval && onApprovalDecision) {
+    return (
+      <ApprovalCard
+        approval={actionableApproval}
+        isSubmitting={isApprovalSubmitting}
+        onDecision={onApprovalDecision}
+      />
+    );
+  }
+
   if (run.status === "awaiting_approval") {
+    const expiredOrRecent =
+      run.approvals.length > 0
+        ? run.approvals[run.approvals.length - 1]
+        : null;
+    if (expiredOrRecent && onApprovalDecision) {
+      return (
+        <ApprovalCard
+          approval={expiredOrRecent}
+          isSubmitting={isApprovalSubmitting}
+          onDecision={onApprovalDecision}
+        />
+      );
+    }
+
     return (
       <Alert className="border-warning/40 bg-warning/10 text-foreground">
         <ShieldAlert className="size-4 text-warning" aria-hidden="true" />
@@ -33,7 +76,9 @@ export function WaitingStatePanel({
                 Tool: {run.pendingApproval.toolId}
               </Badge>
               <Badge variant="outline" className="font-mono text-xs">
-                Target: {run.pendingApproval.targetResource}
+                Target:{" "}
+                {run.pendingApproval.targetFileName ??
+                  run.pendingApproval.targetResource}
               </Badge>
               <Badge variant="secondary" className="font-mono text-xs">
                 Status: {run.pendingApproval.status}
@@ -41,7 +86,7 @@ export function WaitingStatePanel({
             </div>
           ) : null}
           <p>
-            Auto-advancement has halted safely without bypassing the Safety Kernel. Interactive approval resolution unlocks in Checkpoint 13.
+            Auto-advancement has halted cleanly without bypassing the Safety Kernel.
           </p>
         </AlertDescription>
       </Alert>

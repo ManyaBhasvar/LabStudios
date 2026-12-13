@@ -22,13 +22,12 @@ Unlike prompt wrappers or fragile single-loop chatbots, every agent runs through
 ## Operating Context
 
 - Isolated anonymous **Demo Workspace** sessions backed by HMAC-signed `HttpOnly` cookies (`das_demo_session`) rather than account sign-in/password flows.
-- Core pillars implemented: Backend Dynamic AI Harness (Checkpoints 01–08), flagship Scholarship Discovery Agent engine (Checkpoint 09), App Shell / Dashboard / My Agents / Templates (Checkpoint 10), Functional No-Code Agent Studio (Checkpoint 11), and Checkpoint 12 Agent Workspace, Live Execution APIs, and Dynamic Harness Inspector.
+- Core pillars implemented: Backend Dynamic AI Harness (Checkpoints 01–08), flagship Scholarship Discovery Agent engine (Checkpoint 09), App Shell / Dashboard / My Agents / Templates (Checkpoint 10), Functional No-Code Agent Studio (Checkpoint 11), Agent Workspace & Dynamic Harness Inspector (Checkpoint 12), and Checkpoint 13 Interactive Human Approvals, Secure Private Downloads, and Run History.
 
 ## Capabilities and Constraints
 
-- **Implemented:** Landing page (`/`), Dashboard (`/dashboard`), My Agents (`/agents`), Template Registry gallery (`/templates`), Functional No-Code Agent Studio (`/studio/new`, `/studio/[id]`), Scholarship Discovery Template Setup (`/templates/scholarship-discovery`), Agent Workspace & Dynamic Harness Inspector (`/workspace/[id]`), `/api/health`, `/api/session`, `/api/agents`, `/api/agents/[id]`, `/api/templates/scholarship-discovery/instantiate`, `/api/runs`, `/api/runs/[id]`, `/api/runs/[id]/events`, `/api/runs/[id]/advance`, `/api/runs/[id]/pause`, `/api/runs/[id]/resume`, `/api/runs/[id]/stop`, and `/api/runs/[id]/input`.
-- **Deferred (Checkpoint 13):** Interactive human-approval decision UI & protected deletion execution controls, private artifact download endpoints/buttons, and dedicated run history view.
-- **Hard constraints:** Zero fabricated statistics, zero cross-owner data exposure, no background execution on page load (closing the browser pauses client-driven stepping cleanly until explicit Resume), and honest empty/error states.
+- **Implemented:** Landing page (`/`), Dashboard (`/dashboard`), My Agents (`/agents`), Template Registry gallery (`/templates`), Functional No-Code Agent Studio (`/studio/new`, `/studio/[id]`), Scholarship Discovery Template Setup (`/templates/scholarship-discovery`), Agent Workspace & Dynamic Harness Inspector (`/workspace/[id]`), Run History (`/history`), `/api/health`, `/api/session`, `/api/agents`, `/api/agents/[id]`, `/api/templates/scholarship-discovery/instantiate`, `/api/runs`, `/api/runs/[id]`, `/api/runs/[id]/events`, `/api/runs/[id]/{advance,pause,resume,stop,input}`, `/api/runs/[id]/approvals`, `/api/runs/[id]/approvals/[approvalId]/decision`, and `/api/artifacts/[artifactId]/download`.
+- **Hard constraints:** Zero fabricated statistics, zero cross-owner data exposure, no autonomous execution of destructive operations without explicit confirmation, no background execution on page load, private-only storage objects, and honest empty/error states.
 
 ## Brand Commitments
 

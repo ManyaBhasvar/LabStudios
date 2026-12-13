@@ -49,3 +49,19 @@
   - Added secure owner-scoped Run APIs (`GET`/`POST /api/runs`, `GET /api/runs/[id]`, `GET /api/runs/[id]/events`, `POST /api/runs/[id]/{advance,pause,resume,stop,input}`) bound strictly to `executionMode: "dynamic"` and signed `das_demo_session` ownership.
 - **Accessibility & Responsive Refinements:**
   - Added `aria-live="polite"` execution status banners, keyboard-navigable Base UI tabs (`Config`, `Intel`, `Usage`, `Verify`), single-instance form/input controls across viewports, and zero horizontal overflow across `1440×900`, `1280×800`, and `390×844`.
+
+## [2026-12-13 10:35]
+
+### [Category: UI]
+- **Design Skills Applied:**
+  - `ui-ux-pro-max`: Applied `destructive confirmation dialog approval` and `table filter search history status` UX guidance (safe cancel focus on confirmation modal, Escape restoration, distinct empty-state vs filtered no-match guidance, loading/initiated/error download feedback).
+  - `impeccable`: Audited Checkpoint 13 routes with `npx impeccable detect --cdp 9222 --no-advisory --json`; resolved `nested-cards` (`dl.grid` inside `ApprovalCard`) and `low-contrast` (`4.0:1` destructive button label over `bg-warning/10`), achieving `0` findings on desktop (`1280×800`) & mobile (`390×844`) across `/history` and populated approval `/workspace/[id]`, plus `0` findings across `npx impeccable detect src/` (`276` files).
+  - `shadcn`: Composed `Dialog`, `Input`, `Label`, `Select`, `Badge`, `Button`, and `Alert` (`@base-ui/react`) with full cardless hairline-divided history rows and `ArtifactCard` states.
+  - `anime-js`: Added scoped `createScope` entrance feedback on `ApprovalCard` (`opacity` + `translateY(6px -> 0)`, `200ms`, `out(2)`) and reused `MotionStaggerGroup` on `/history` rows with strict `prefers-reduced-motion` bypass.
+  - `UISKILL.md`: Maintained OKLCH token harmony, keyboard focus trapping/restoration on destructive confirmation dialogs, non-color-only state badges, and updated `PRODUCT.md`, `DESIGN.md`, `Context.md`, and `Changelog.md`.
+- **UI & Functionality Changes:**
+  - Added interactive approval request & resolution UI (`src/components/approvals/*`) + read-only `ApprovalHistory` trail inside Harness Inspector `Verify → SafetyPanel`.
+  - Replaced Checkpoint 13 placeholder in `ArtifactSummary` with functional `Download Excel` / `Download Markdown` buttons (`src/components/artifacts/*`) wired to `GET /api/artifacts/[artifactId]/download`, preserving deleted metadata as `Deleted` without active download buttons.
+  - Built `/history` (`src/app/(app)/history/`, `src/components/history/*`) with agent/status/search filters, pagination, immutable snapshot labels, and updated `APP_NAVIGATION_GROUPS` (`Activity → History`, `Build → Agent Studio`) + Dashboard `View History` / `Open Run` links.
+- **Accessibility & Responsive Refinements:**
+  - Verified focus starts cleanly on `Cancel (Keep Artifact)` and restores to opener on `Escape`, `aria-live="polite"` download status updates, clean responsive wrapping across `1440×900`, `1280×800`, `768×1024`, and `390×844`, and fixed Playwright `caret: "initial"` screenshot handling cleanly.

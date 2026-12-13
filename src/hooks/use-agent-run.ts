@@ -14,6 +14,7 @@ import {
   RunApiClientError,
   runDetailToSummary,
   stopRunRequest,
+  submitApprovalDecisionRequest,
   submitRunInputRequest,
 } from "@/lib/runs/client";
 import type {
@@ -41,7 +42,7 @@ export function useAgentRun(params: {
   const [isLoadingRun, setIsLoadingRun] = useState(false);
   const [isAdvancing, setIsAdvancing] = useState(false);
   const [pendingControlAction, setPendingControlAction] = useState<
-    "pause" | "resume" | "stop" | "input" | null
+    "pause" | "resume" | "stop" | "input" | "approval" | null
   >(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
@@ -184,7 +185,7 @@ export function useAgentRun(params: {
             setStatusNotice("Clarification required from user before continuing.");
           } else if (result.run.status === "awaiting_approval") {
             setStatusNotice(
-              "Execution paused at awaiting human approval (Checkpoint 13 required for resolution)."
+              "Execution paused awaiting explicit human approval."
             );
           } else {
             setStatusNotice(null);
@@ -530,6 +531,85 @@ export function useAgentRun(params: {
     [commitRunToState, pendingControlAction, scheduleNextAdvance, selectedRun]
   );
 
+  const submitApprovalDecision = useCallback(
+    async (
+      approvalId: string,
+      decision: "approved" | "rejected",
+      reason?: string
+    ) => {
+      if (!selectedRun || pendingControlAction) {
+        return null;
+      }
+      const targetRunId = selectedRun.id;
+      const expectedEpoch = epochRef.current;
+
+      pauseRequestedRef.current = false;
+      stopRequestedRef.current = false;
+      transientRetriesRef.current = 0;
+      clearScheduledAdvance();
+      setIsAutoLoopActive(false);
+
+      setPendingControlAction("approval");
+      setErrorMessage(null);
+      setStatusNotice(
+        decision === "approved"
+          ? "Recording approval and executing protected action..."
+          : "Recording rejection and preserving target artifact..."
+      );
+
+      try {
+        const res = await submitApprovalDecisionRequest({
+          runId: targetRunId,
+          approvalId,
+          decision,
+          reason,
+        });
+        if (!mountedRef.current || epochRef.current !== expectedEpoch) {
+          return null;
+        }
+        commitRunToState(res.run);
+        setStatusNotice(res.message);
+
+        if (
+          res.shouldContinueRun &&
+          isRunAdvanceableStatus(res.run.status) &&
+          !isRunTerminalStatus(res.run.status)
+        ) {
+          scheduleNextAdvance(targetRunId, 250, expectedEpoch);
+        }
+        return res;
+      } catch (err) {
+        if (mountedRef.current && epochRef.current === expectedEpoch) {
+          setErrorMessage(
+            err instanceof Error
+              ? err.message
+              : "Failed to submit approval decision."
+          );
+          // Refresh authoritative state in case another tab already acted on this approval.
+          void fetchRunDetail(targetRunId)
+            .then((latest) => {
+              if (mountedRef.current && epochRef.current === expectedEpoch) {
+                commitRunToState(latest);
+              }
+            })
+            .catch(() => {});
+        }
+        return null;
+      } finally {
+        if (mountedRef.current && epochRef.current === expectedEpoch) {
+          setPendingControlAction(null);
+        }
+      }
+    },
+    [
+      clearScheduledAdvance,
+      commitRunToState,
+      pendingControlAction,
+      scheduleNextAdvance,
+      selectedRun,
+    ]
+  );
+
   const refreshSelectedRun = useCallback(async () => {
     if (!selectedRun) return;
     const targetRunId = selectedRun.id;
@@ -562,6 +642,7 @@ export function useAgentRun(params: {
     resumeRun,
     stopRun,
     submitInput,
+    submitApprovalDecision,
     refreshSelectedRun,
   };
 }

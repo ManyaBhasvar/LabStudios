@@ -25,6 +25,7 @@
     "test:integration:scholarship-live": "vitest run --config vitest.integration.config.mts tests/integration/scholarship-live.integration.test.ts",
     "test:integration:agent-studio": "vitest run --config vitest.integration.config.mts tests/integration/agent-studio.integration.test.ts",
     "test:integration:run-workspace": "vitest run --config vitest.integration.config.mts tests/integration/run-workspace.integration.test.ts",
+    "test:integration:approvals-artifacts-history": "vitest run --config vitest.integration.config.mts tests/integration/approvals-artifacts-history.integration.test.ts",
     "test:evaluation": "vitest run --config vitest.evaluation.config.mts",
     "test:e2e": "playwright test"
   },

@@ -13,6 +13,8 @@ import type {
   EvidenceCategory,
   VerificationReport,
 } from "@/core/verification/schemas";
+import { buildRunApprovalDtos } from "@/lib/approvals/approval-read-model";
+import type { WorkspaceApprovalRecordDto } from "@/lib/approvals/schemas";
 import { PrivateArtifactStorageService } from "@/lib/artifacts/storage";
 import { getAgentForOwner } from "@/lib/database/agents";
 import { listApprovalsForOwner } from "@/lib/database/approvals";
@@ -49,7 +51,6 @@ import {
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { resolveConfiguredGeminiModelId } from "@/templates/scholarship-discovery/template";
 import type { AgentRecord } from "@/types/agent";
-import type { ApprovalRecord } from "@/types/approval";
 import type { RunRecord } from "@/types/run";
 
 const UUID_REGEX =
@@ -215,30 +216,47 @@ export function mapRunToSummary(run: RunRecord): WorkspaceRunSummary {
 function resolvePendingApprovalSummary(
   run: RunRecord,
   taskState: RunTaskState | null,
-  approvals: readonly ApprovalRecord[]
+  approvalDtos: readonly WorkspaceApprovalRecordDto[]
 ): WorkspaceRunDetail["pendingApproval"] {
-  const pendingRow = approvals.find((a) => a.status === "pending");
-  if (pendingRow) {
+  const pendingDto = approvalDtos.find((a) => a.status === "pending");
+  if (pendingDto) {
     return {
-      approvalId: pendingRow.id,
-      toolId: pendingRow.protected_action,
-      targetResource: pendingRow.target_resource,
+      approvalId: pendingDto.id,
+      toolId: pendingDto.protectedAction,
+      targetResource: pendingDto.targetResource,
+      targetFileName: pendingDto.targetArtifact?.fileName ?? null,
+      targetFileFormat: pendingDto.targetArtifact?.fileFormat ?? null,
       summary:
         taskState?.pendingApproval?.summary ??
-        `Requires explicit human approval before executing ${pendingRow.protected_action}.`,
-      status: pendingRow.status,
-      expiresAt: pendingRow.expires_at,
-      requestedAt: pendingRow.created_at,
+        `Requires explicit human approval before executing ${pendingDto.protectedAction}.`,
+      requestReason: pendingDto.requestReason,
+      consequenceSummary: pendingDto.consequenceSummary,
+      status: pendingDto.status,
+      executionStatus: pendingDto.executionStatus,
+      outcomeSummary: pendingDto.outcomeSummary,
+      requiresManualReview: pendingDto.requiresManualReview,
+      expiresAt: pendingDto.expiresAt,
+      requestedAt: pendingDto.createdAt,
     };
   }
   if (run.status === "awaiting_approval" && taskState?.pendingApproval) {
+    const matchedDto = taskState.pendingApproval.approvalId
+      ? approvalDtos.find((a) => a.id === taskState.pendingApproval?.approvalId)
+      : undefined;
     return {
       approvalId: taskState.pendingApproval.approvalId ?? null,
       toolId: taskState.pendingApproval.toolId,
       targetResource: taskState.pendingApproval.targetResource,
+      targetFileName: matchedDto?.targetArtifact?.fileName ?? null,
+      targetFileFormat: matchedDto?.targetArtifact?.fileFormat ?? null,
       summary: taskState.pendingApproval.summary,
-      status: "pending",
-      expiresAt: null,
+      requestReason: matchedDto?.requestReason ?? null,
+      consequenceSummary: matchedDto?.consequenceSummary ?? null,
+      status: matchedDto?.status ?? "pending",
+      executionStatus: matchedDto?.executionStatus ?? null,
+      outcomeSummary: matchedDto?.outcomeSummary ?? null,
+      requiresManualReview: matchedDto?.requiresManualReview ?? false,
+      expiresAt: matchedDto?.expiresAt ?? null,
       requestedAt: taskState.pendingApproval.requestedAt,
     };
   }
@@ -341,18 +359,21 @@ export async function buildWorkspaceRunDetail(
     };
   });
 
-  // Never expose private storage_reference paths in client DTOs.
-  const artifactDtos: WorkspaceArtifactDto[] = rawArtifacts
-    .filter((a) => a.status !== "deleted")
-    .map((a) => ({
-      id: a.id,
-      fileName: a.file_name,
-      fileFormat: a.file_format,
-      mimeType: a.mime_type,
-      fileSize: a.file_size,
-      status: a.status,
-      createdAt: a.created_at,
-    }));
+  // Preserve deleted metadata records cleanly so UI reflects unavailable deleted artifacts without storage_reference leakage.
+  const artifactDtos: WorkspaceArtifactDto[] = rawArtifacts.map((a) => ({
+    id: a.id,
+    fileName: a.file_name,
+    fileFormat: a.file_format,
+    mimeType: a.mime_type,
+    fileSize: a.file_size,
+    status: a.status,
+    createdAt: a.created_at,
+  }));
+
+  const approvalDtos = buildRunApprovalDtos({
+    approvals,
+    artifacts: rawArtifacts,
+  });
 
   const errorMessage =
     run.error_info && typeof run.error_info.message === "string"
@@ -427,6 +448,7 @@ export async function buildWorkspaceRunDetail(
     ),
     safety: deriveSafetySummary(events),
     artifacts: artifactDtos,
+    approvals: approvalDtos,
     pendingQuestion: taskState?.pendingQuestion
       ? {
           question: taskState.pendingQuestion.question,
@@ -434,7 +456,7 @@ export async function buildWorkspaceRunDetail(
           stepSequence: taskState.pendingQuestion.stepSequence,
         }
       : null,
-    pendingApproval: resolvePendingApprovalSummary(run, taskState, approvals),
+    pendingApproval: resolvePendingApprovalSummary(run, taskState, approvalDtos),
     errorSummary: errorMessage,
     lastCompletionRejectionReason:
       taskState?.lastCompletionRejectionReason ?? null,

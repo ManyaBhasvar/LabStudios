@@ -1,4 +1,9 @@
 import type {
+  ApprovalDecisionResponseDto,
+  WorkspaceApprovalRecordDto,
+} from "@/lib/approvals/schemas";
+import type { RunHistoryPageData } from "@/lib/runs/history-read-model";
+import type {
   AdvanceWorkspaceRunResult,
   WorkspaceEventDto,
   WorkspaceRunDetail,
@@ -270,4 +275,70 @@ export async function submitRunInputRequest(
     }
   );
   return res.run;
+}
+
+export async function fetchRunApprovalsRequest(
+  runId: string,
+  signal?: AbortSignal
+): Promise<WorkspaceApprovalRecordDto[]> {
+  const res = await requestRunJson<{ approvals: WorkspaceApprovalRecordDto[] }>(
+    `/api/runs/${encodeURIComponent(runId)}/approvals`,
+    {
+      method: "GET",
+      signal,
+    }
+  );
+  return res.approvals;
+}
+
+export async function submitApprovalDecisionRequest(params: {
+  runId: string;
+  approvalId: string;
+  decision: "approved" | "rejected";
+  reason?: string;
+  signal?: AbortSignal;
+}): Promise<ApprovalDecisionResponseDto & { run: WorkspaceRunDetail }> {
+  return requestRunJson<ApprovalDecisionResponseDto & { run: WorkspaceRunDetail }>(
+    `/api/runs/${encodeURIComponent(params.runId)}/approvals/${encodeURIComponent(params.approvalId)}/decision`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        decision: params.decision,
+        ...(params.reason && params.reason.trim().length > 0
+          ? { reason: params.reason.trim() }
+          : {}),
+      }),
+      signal: params.signal,
+    }
+  );
+}
+
+export async function fetchRunHistoryPageRequest(params: {
+  agentId?: string;
+  status?: RunStatus | "all";
+  search?: string;
+  limit?: number;
+  offset?: number;
+  signal?: AbortSignal;
+}): Promise<RunHistoryPageData> {
+  const query = new URLSearchParams({ view: "history" });
+  if (params.agentId && params.agentId !== "all") {
+    query.set("agentId", params.agentId);
+  }
+  if (params.status && params.status !== "all") {
+    query.set("status", params.status);
+  }
+  if (params.search && params.search.trim().length > 0) {
+    query.set("search", params.search.trim());
+  }
+  if (typeof params.limit === "number") {
+    query.set("limit", String(params.limit));
+  }
+  if (typeof params.offset === "number") {
+    query.set("offset", String(params.offset));
+  }
+  return requestRunJson<RunHistoryPageData>(`/api/runs?${query.toString()}`, {
+    method: "GET",
+    signal: params.signal,
+  });
 }

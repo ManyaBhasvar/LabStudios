@@ -18,7 +18,7 @@ import type {
 import type { CheckpointRecord, RunEventRecord, RunStepRecord } from "@/types/run";
 
 const REDACTED_KEY_PATTERN =
-  /(?:lease|access|refresh|session|id|csrf|auth|api|secret|bearer)[_-]?token|^(?:token|api[_-]?key|secret|authorization|password|storage[_-]?reference|system[_-]?prompt|raw[_-]?prompt|prompt)$/i;
+  /(?:lease|access|refresh|session|id|csrf|auth|api|secret|bearer)[_-]?token|^(?:token|api[_-]?key|action[_-]?hash|secret|authorization|password|storage[_-]?reference|system[_-]?prompt|raw[_-]?prompt|prompt)$/i;
 
 export function sanitizeEventMetadata(
   raw: Record<string, unknown> | null | undefined,
