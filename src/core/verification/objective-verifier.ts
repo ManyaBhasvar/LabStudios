@@ -285,10 +285,14 @@ function extractTopicKeywords(objective: string): string[] {
   return keywords;
 }
 
-function normalizeClauseText(text: string): string {
+export function normalizeClauseText(text: string): string {
   return text
     .replace(/[\u2013\u2014]/g, "-")
-    .replace(/[,\s;:]+$/g, "")
+    // Collapse duplicated clause separators ("free,,") and dangling punctuation so
+    // displayed mandatory requirements stay readable without dropping the clause.
+    .replace(/\s*,\s*(?:,\s*)+/g, ", ")
+    .replace(/\s*;\s*(?:;\s*)+/g, "; ")
+    .replace(/(?:\s*[,;:])+\s*$/g, "")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -1424,7 +1428,7 @@ export function evaluateGenericObjectiveDeliverable(params: {
 
     criteria.push({
       criterionId: "objective_result_quantity",
-      description: `Deliverable satisfies requested minimum of ${requirements.minRequiredResults} distinct verified result(s).`,
+      description: `Requested minimum of ${requirements.minRequiredResults} distinct verified result(s).`,
       required: true,
       verificationMethod: "deterministic",
       evidenceReferences: targetArtifact ? [targetArtifact.artifactId] : [],
@@ -1464,7 +1468,7 @@ export function evaluateGenericObjectiveDeliverable(params: {
 
     criteria.push({
       criterionId: "objective_retrieved_sources",
-      description: "Listed results and official links are backed by retrieved source pages (not search snippets alone).",
+      description: "Listed results and official links backed by retrieved source pages (not search snippets alone).",
       required: true,
       verificationMethod: "deterministic",
       evidenceReferences: retrievedEntries.map((e) => e.evidenceId),
@@ -1497,7 +1501,7 @@ export function evaluateGenericObjectiveDeliverable(params: {
 
     criteria.push({
       criterionId: "objective_mandatory_constraints",
-      description: `Results satisfy mandatory requirements: ${requirements.mandatoryConstraints.map((c) => c.label).join(", ")}.`,
+      description: `Mandatory requirements: ${requirements.mandatoryConstraints.map((c) => c.label).join(", ")}.`,
       required: true,
       verificationMethod: "deterministic",
       evidenceReferences: targetArtifact ? [targetArtifact.artifactId] : [],

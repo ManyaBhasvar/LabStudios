@@ -19,6 +19,13 @@ import type { ArtifactRecord } from "@/types/artifact";
 import type { EvidenceRecord } from "@/types/evidence";
 import type { RunStepRecord } from "@/types/run";
 
+/**
+ * Neutral scholarship criterion name. The report status/reason carries the
+ * result, so a failed criterion never reads as an achieved requirement.
+ */
+export const SCHOLARSHIP_OBJECTIVE_CRITERION_LABEL =
+  "Scholarship objective quantities, verified open deadlines, eligibility analysis, and primary source evidence";
+
 export interface CompletionVerificationResult {
   outcome: CompletionOutcomeStatus;
   passed: boolean;
@@ -139,8 +146,9 @@ export async function evaluateCompletionWithVerification(params: {
       }
       report.criteria.push({
         criterionId: "scholarship_objective_and_evidence",
-        description:
-          "Scholarship objective quantities, verified open deadlines, eligibility analysis, and primary source evidence are satisfied.",
+        // Neutral criterion name: the status field (unverified here) carries the
+        // result, so the label must not assert success.
+        description: SCHOLARSHIP_OBJECTIVE_CRITERION_LABEL,
         required: true,
         verificationMethod: "deterministic",
         evidenceReferences: [],
