@@ -1,13 +1,10 @@
 "use client";
 
 import { usePathname } from "next/navigation";
-import { ShieldCheck } from "lucide-react";
 import { MobileNavigation } from "@/components/layout/mobile-navigation";
 import { resolveRouteMeta } from "@/components/layout/navigation";
 import { ThemeToggle } from "@/components/layout/theme-toggle";
 import { GuardedLink } from "@/components/layout/unsaved-navigation-context";
-import { Badge } from "@/components/ui/badge";
-import { formatShortWorkspaceId } from "@/lib/dashboard/formatters";
 
 export function AppHeader({ workspaceId }: { workspaceId: string | null }) {
   const pathname = usePathname();
@@ -37,21 +34,6 @@ export function AppHeader({ workspaceId }: { workspaceId: string | null }) {
       </div>
 
       <div className="flex shrink-0 items-center gap-2.5">
-        <Badge
-          variant="outline"
-          className="h-7 gap-1.5 rounded-full border-border bg-secondary px-2.5 text-xs font-medium text-foreground"
-        >
-          <ShieldCheck
-            className="size-3.5 text-primary-text"
-            strokeWidth={1.5}
-            aria-hidden="true"
-          />
-          <span className="hidden sm:inline">Demo Workspace</span>
-          <span className="font-mono text-muted-foreground tabular-nums">
-            {formatShortWorkspaceId(workspaceId)}
-          </span>
-        </Badge>
-
         <ThemeToggle />
       </div>
     </header>
