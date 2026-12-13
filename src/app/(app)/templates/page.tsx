@@ -16,7 +16,7 @@ function TemplatesContent() {
         description="Registered agent blueprints backed by verified tools, bounded execution policies, and evidence checking."
       />
 
-      <MotionStaggerGroup className="flex flex-col gap-6">
+      <MotionStaggerGroup className="overflow-hidden rounded-lg border border-border bg-card divide-y divide-border">
         {templates.map((template) => (
           <TemplateCard key={template.id} template={template} />
         ))}

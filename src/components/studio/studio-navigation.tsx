@@ -1,6 +1,5 @@
 "use client";
 
-import { AlertCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 export interface StudioSectionItem {
@@ -33,51 +32,47 @@ export function StudioNavigation({
   return (
     <nav
       aria-label="Agent configuration sections"
-      className="lg:sticky lg:top-20"
+      className="lg:sticky lg:top-16"
     >
-      <div className="rounded-lg border border-border bg-card p-2">
-        <p className="px-2.5 pb-2 pt-1 text-xs font-medium text-muted-foreground">
-          Configuration sections
-        </p>
-        <ul className="flex flex-wrap gap-1 lg:flex-col">
-          {STUDIO_SECTIONS.map((section, index) => {
-            const isActive = activeSection === section.id;
-            const hasError = Boolean(sectionErrors[section.id]);
+      <ul className="flex flex-wrap gap-1 lg:flex-col">
+        {STUDIO_SECTIONS.map((section) => {
+          const isActive = activeSection === section.id;
+          const hasError = Boolean(sectionErrors[section.id]);
 
-            return (
-              <li key={section.id}>
-                <a
-                  href={`#section-${section.id}`}
-                  onClick={(event) => {
-                    event.preventDefault();
-                    onSelectSection(section.id);
-                  }}
-                  aria-current={isActive ? "location" : undefined}
-                  className={cn(
-                    "flex items-center justify-between gap-2 rounded-md px-2.5 py-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    isActive
-                      ? "bg-primary/15 text-primary-text"
-                      : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
-                  )}
-                >
-                  <span className="flex items-center gap-2">
-                    <span className="font-mono text-xs text-muted-foreground/80">
-                      {String(index + 1).padStart(2, "0")}
-                    </span>
-                    <span>{section.label}</span>
-                  </span>
-                  {hasError ? (
-                    <AlertCircle
-                      className="size-3.5 shrink-0 text-destructive"
-                      aria-label={`${section.label} has validation issues`}
-                    />
-                  ) : null}
-                </a>
-              </li>
-            );
-          })}
-        </ul>
-      </div>
+          return (
+            <li key={section.id}>
+              <a
+                href={`#section-${section.id}`}
+                onClick={(event) => {
+                  event.preventDefault();
+                  onSelectSection(section.id);
+                }}
+                aria-current={isActive ? "location" : undefined}
+                className={cn(
+                  "relative flex h-8 items-center justify-between gap-2 rounded-md px-2.5 text-[13px] font-medium transition-colors duration-[var(--duration-state)] ease-[var(--ease-state)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  isActive
+                    ? "bg-accent text-accent-foreground"
+                    : "text-muted-foreground hover:bg-secondary hover:text-foreground"
+                )}
+              >
+                {isActive ? (
+                  <span
+                    aria-hidden="true"
+                    className="absolute left-0 top-1.5 bottom-1.5 hidden w-0.5 rounded-full bg-indigo lg:block"
+                  />
+                ) : null}
+                <span>{section.label}</span>
+                {hasError ? (
+                  <span
+                    className="size-1.5 shrink-0 rounded-full bg-status-failed"
+                    aria-label={`${section.label} has validation issues`}
+                  />
+                ) : null}
+              </a>
+            </li>
+          );
+        })}
+      </ul>
     </nav>
   );
 }

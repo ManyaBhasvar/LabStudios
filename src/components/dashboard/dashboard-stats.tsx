@@ -32,19 +32,22 @@ export function DashboardStatsStrip({ stats }: { stats: DashboardStats }) {
 
   return (
     <section aria-label="Workspace statistics">
-      <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-border bg-border sm:grid-cols-4">
+      <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {metrics.map((item) => (
           <div
             key={item.label}
             data-animate-item
-            className="flex flex-col gap-1 bg-card px-4 py-3.5 sm:px-5 sm:py-4"
+            title={item.hint}
+            className="flex flex-col gap-1.5 rounded-lg border border-border bg-card px-4 py-3"
           >
-            <dt className="text-xs font-medium text-muted-foreground">
-              {item.label}
-            </dt>
-            <dd className="text-2xl font-semibold tracking-tight text-foreground tabular-nums">
-              {item.value}
-            </dd>
+            <div className="flex items-center justify-between gap-2">
+              <dt className="text-xs font-medium text-muted-foreground">
+                {item.label}
+              </dt>
+              <dd className="text-[15px] font-semibold text-foreground tabular-nums">
+                {item.value}
+              </dd>
+            </div>
             <dd className="text-xs text-muted-foreground">{item.hint}</dd>
           </div>
         ))}

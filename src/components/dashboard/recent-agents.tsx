@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { ArrowRight, Bot, FileSpreadsheet, FileText, Play } from "lucide-react";
+import { ArrowRight, FileSpreadsheet, FileText, Play, Workflow } from "lucide-react";
 import { EmptyState } from "@/components/shared/empty-state";
 import { SectionHeading } from "@/components/shared/page-heading";
 import { Badge } from "@/components/ui/badge";
@@ -33,7 +33,7 @@ export function RecentAgents({
 
       {agents.length === 0 ? (
         <EmptyState
-          icon={Bot}
+          icon={Workflow}
           title="No agents in your workspace yet."
           description="Create a custom agent in Agent Studio or launch from the Scholarship Discovery template."
           actionLabel="Create Agent"
@@ -48,7 +48,7 @@ export function RecentAgents({
               <div
                 key={agent.id}
                 data-animate-item
-                className="flex flex-col gap-2 px-4 py-3.5 transition-colors hover:bg-muted/30 sm:flex-row sm:items-center sm:justify-between"
+                className="flex flex-col gap-2 px-4 py-3 transition-colors duration-[var(--duration-state)] hover:bg-secondary/60 sm:flex-row sm:items-center sm:justify-between"
               >
                 <div className="flex min-w-0 flex-col gap-1">
                   <div className="flex flex-wrap items-center gap-2">

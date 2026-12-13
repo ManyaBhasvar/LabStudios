@@ -39,40 +39,82 @@ export function RecentActivity({
           description="Completed and interrupted tasks will appear here as your agents perform work."
         />
       ) : (
-        <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">
-          {activity.map((run) => (
-            <div
-              key={run.id}
-              data-animate-item
-              className="flex flex-col gap-2.5 px-4 py-3.5 transition-colors hover:bg-muted/25 sm:flex-row sm:items-center sm:justify-between"
-            >
-              <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Link
-                    href={`/workspace/${run.agentId}?runId=${run.id}`}
-                    prefetch={false}
-                    className="text-sm font-medium text-foreground underline-offset-4 hover:text-primary-text hover:underline"
-                  >
-                    {run.agentName}
-                  </Link>
-                  <StatusBadge status={run.status} />
-                </div>
-                <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
-                  {run.requestSummary}
-                </p>
-              </div>
-
-              <div className="flex shrink-0 flex-wrap items-center gap-3 text-xs text-muted-foreground sm:justify-end">
-                <div className="flex flex-col items-start gap-1 sm:items-end">
-                  <span className="font-mono tabular-nums">
-                    {formatRelativeOrShortDate(run.createdAt)}
-                  </span>
-                  <div className="flex items-center gap-2">
-                    {run.durationMs !== null ? (
-                      <span className="font-mono tabular-nums">
-                        {formatDurationMs(run.durationMs)}
+        <div className="w-full overflow-x-auto rounded-lg border border-border bg-card">
+          <table className="w-full border-collapse text-left">
+            <thead>
+              <tr className="border-b border-border bg-secondary">
+                <th
+                  scope="col"
+                  className="px-3 py-2 text-xs font-medium text-muted-foreground"
+                >
+                  Objective
+                </th>
+                <th
+                  scope="col"
+                  className="hidden px-3 py-2 text-xs font-medium text-muted-foreground md:table-cell"
+                >
+                  Agent
+                </th>
+                <th
+                  scope="col"
+                  className="px-3 py-2 text-xs font-medium text-muted-foreground"
+                >
+                  Status
+                </th>
+                <th
+                  scope="col"
+                  className="hidden px-3 py-2 text-right text-xs font-medium text-muted-foreground sm:table-cell"
+                >
+                  Artifacts
+                </th>
+                <th
+                  scope="col"
+                  className="hidden px-3 py-2 text-right text-xs font-medium text-muted-foreground lg:table-cell"
+                >
+                  Duration
+                </th>
+                <th
+                  scope="col"
+                  className="hidden px-3 py-2 text-right text-xs font-medium text-muted-foreground sm:table-cell"
+                >
+                  Started
+                </th>
+                <th
+                  scope="col"
+                  className="px-3 py-2 text-right text-xs font-medium text-muted-foreground"
+                >
+                  <span className="sr-only">Action</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {activity.map((run) => (
+                <tr
+                  key={run.id}
+                  data-animate-item
+                  className="transition-colors duration-[var(--duration-state)] hover:bg-secondary/60"
+                >
+                  <td className="px-3 py-2.5 align-middle">
+                    <div className="flex min-w-0 flex-col gap-0.5">
+                      <Link
+                        href={`/workspace/${run.agentId}?runId=${run.id}`}
+                        prefetch={false}
+                        className="line-clamp-1 max-w-md text-[13px] font-medium text-foreground underline-offset-4 hover:text-primary-text hover:underline"
+                      >
+                        {run.requestSummary}
+                      </Link>
+                      <span className="text-xs text-muted-foreground md:hidden">
+                        {run.agentName}
                       </span>
-                    ) : null}
+                    </div>
+                  </td>
+                  <td className="hidden px-3 py-2.5 align-middle text-[13px] text-muted-foreground md:table-cell">
+                    {run.agentName}
+                  </td>
+                  <td className="px-3 py-2.5 align-middle whitespace-nowrap">
+                    <StatusBadge status={run.status} />
+                  </td>
+                  <td className="hidden px-3 py-2.5 text-right align-middle text-xs text-muted-foreground tabular-nums whitespace-nowrap sm:table-cell">
                     {run.availableArtifactCount > 0 ? (
                       <Badge variant="secondary" className="gap-1 tabular-nums">
                         <Paperclip aria-hidden="true" />
@@ -84,21 +126,31 @@ export function RecentActivity({
                         </span>
                       </Badge>
                     ) : (
-                      <span>No files</span>
+                      <span>None</span>
                     )}
-                  </div>
-                </div>
-                <Link
-                  href={`/workspace/${run.agentId}?runId=${run.id}`}
-                  prefetch={false}
-                  className={buttonVariants({ variant: "outline", size: "sm" })}
-                >
-                  <span>Open Run</span>
-                  <ArrowUpRight data-icon="inline-end" aria-hidden="true" />
-                </Link>
-              </div>
-            </div>
-          ))}
+                  </td>
+                  <td className="hidden px-3 py-2.5 text-right align-middle font-mono text-xs text-muted-foreground tabular-nums whitespace-nowrap lg:table-cell">
+                    {run.durationMs !== null
+                      ? formatDurationMs(run.durationMs)
+                      : "—"}
+                  </td>
+                  <td className="hidden px-3 py-2.5 text-right align-middle font-mono text-xs text-muted-foreground tabular-nums whitespace-nowrap sm:table-cell">
+                    {formatRelativeOrShortDate(run.createdAt)}
+                  </td>
+                  <td className="px-3 py-2.5 text-right align-middle whitespace-nowrap">
+                    <Link
+                      href={`/workspace/${run.agentId}?runId=${run.id}`}
+                      prefetch={false}
+                      className={buttonVariants({ variant: "outline", size: "sm" })}
+                    >
+                      <span>Open Run</span>
+                      <ArrowUpRight data-icon="inline-end" strokeWidth={1.5} aria-hidden="true" />
+                    </Link>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       )}
     </section>

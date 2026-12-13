@@ -1,50 +1,31 @@
-import {
-  Activity,
-  AlertTriangle,
-  CheckCircle2,
-  Clock,
-  MessageSquareWarning,
-  PauseCircle,
-  ShieldAlert,
-  Square,
-  XCircle,
-} from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { getRunStatusMeta } from "@/lib/dashboard/formatters";
 import { cn } from "@/lib/utils";
 import type { RunStatus } from "@/types/run";
 
-const TONE_CLASSES = {
-  neutral: "border-border bg-muted/60 text-muted-foreground",
-  info: "border-info/30 bg-info/12 text-info",
-  warning: "border-warning/30 bg-warning/12 text-warning",
-  success: "border-success/30 bg-success/12 text-success",
-  destructive: "border-destructive/30 bg-destructive/15 text-destructive",
-} as const;
+const DOT_TONES: Record<RunStatus, string> = {
+  completed: "bg-status-verified",
+  running: "bg-status-running",
+  paused: "bg-status-unverified",
+  awaiting_input: "bg-status-unverified",
+  awaiting_approval: "bg-status-unverified",
+  partially_completed: "bg-status-partial",
+  failed: "bg-status-failed",
+  stopped: "bg-status-stopped",
+  pending: "bg-status-stopped",
+};
 
-function StatusIcon({ status }: { status: RunStatus }) {
-  switch (status) {
-    case "completed":
-      return <CheckCircle2 aria-hidden="true" />;
-    case "running":
-      return <Activity aria-hidden="true" />;
-    case "paused":
-      return <PauseCircle aria-hidden="true" />;
-    case "awaiting_input":
-      return <MessageSquareWarning aria-hidden="true" />;
-    case "awaiting_approval":
-      return <ShieldAlert aria-hidden="true" />;
-    case "partially_completed":
-      return <AlertTriangle aria-hidden="true" />;
-    case "stopped":
-      return <Square aria-hidden="true" />;
-    case "failed":
-      return <XCircle aria-hidden="true" />;
-    case "pending":
-    default:
-      return <Clock aria-hidden="true" />;
-  }
-}
+const CHIP_TONES: Record<RunStatus, string> = {
+  completed: "border-border bg-secondary text-foreground",
+  running: "border-status-running/40 bg-secondary text-foreground",
+  paused: "border-status-unverified/40 bg-secondary text-foreground",
+  awaiting_input: "border-status-unverified/40 bg-secondary text-foreground",
+  awaiting_approval: "border-status-unverified/45 bg-secondary text-foreground",
+  partially_completed: "border-status-partial/45 bg-secondary text-foreground",
+  failed: "border-status-failed/45 bg-secondary text-foreground",
+  stopped: "border-border bg-secondary text-muted-foreground",
+  pending: "border-border bg-secondary text-muted-foreground",
+};
 
 export function StatusBadge({
   status,
@@ -58,9 +39,16 @@ export function StatusBadge({
     <Badge
       variant="outline"
       title={meta.description}
-      className={cn("font-medium", TONE_CLASSES[meta.tone], className)}
+      className={cn(
+        "h-6 gap-1.5 rounded-full px-2.5 text-xs font-medium",
+        CHIP_TONES[status],
+        className
+      )}
     >
-      <StatusIcon status={status} />
+      <span
+        className={cn("size-1.5 shrink-0 rounded-full", DOT_TONES[status])}
+        aria-hidden="true"
+      />
       <span>{meta.label}</span>
     </Badge>
   );

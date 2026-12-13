@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Menu, ShieldCheck, Terminal } from "lucide-react";
+import { Menu, ShieldCheck } from "lucide-react";
 import { SidebarNavList } from "@/components/layout/sidebar-nav-list";
 import { GuardedLink } from "@/components/layout/unsaved-navigation-context";
 import { Button } from "@/components/ui/button";
@@ -38,9 +38,14 @@ export function MobileNavigation({ workspaceId }: { workspaceId: string | null }
           side="left"
           className="w-72 border-r border-sidebar-border bg-sidebar p-0 text-sidebar-foreground"
         >
-          <SheetHeader className="border-b border-sidebar-border px-4 py-3.5 text-left">
+          <SheetHeader className="border-b border-sidebar-border px-4 py-3 text-left">
             <SheetTitle className="flex items-center gap-2 text-sm font-semibold">
-              <Terminal className="size-4 text-primary-text" aria-hidden="true" />
+              <span
+                aria-hidden="true"
+                className="flex size-6 shrink-0 items-center justify-center rounded-md bg-primary text-xs font-semibold text-primary-foreground"
+              >
+                DA
+              </span>
               <span>Dynamic AI Agent Studio</span>
             </SheetTitle>
             <SheetDescription className="text-xs text-muted-foreground">

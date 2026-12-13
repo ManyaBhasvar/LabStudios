@@ -1,11 +1,9 @@
 import Link from "next/link";
 import {
   ArrowUpRight,
-  CheckCircle2,
   FileSpreadsheet,
   FileText,
   Paperclip,
-  ShieldAlert,
 } from "lucide-react";
 import { StatusBadge } from "@/components/shared/status-badge";
 import { Badge } from "@/components/ui/badge";
@@ -24,16 +22,16 @@ function VerificationCompactBadge({
   status: VerificationStatus | null;
 }) {
   if (!status) {
-    return null;
+    return <span className="text-xs text-muted-foreground">—</span>;
   }
 
   if (status === "verified") {
     return (
       <Badge
         variant="outline"
-        className="border-info/40 bg-info/12 text-info gap-1 text-xs"
+        className="h-6 gap-1.5 rounded-full border-border bg-secondary px-2 text-xs font-medium text-foreground"
       >
-        <CheckCircle2 className="size-3" aria-hidden="true" />
+        <span className="size-1.5 shrink-0 rounded-full bg-status-verified" aria-hidden="true" />
         <span>Verified</span>
       </Badge>
     );
@@ -42,9 +40,9 @@ function VerificationCompactBadge({
   return (
     <Badge
       variant="outline"
-      className="border-warning/40 bg-warning/12 text-warning gap-1 text-xs capitalize"
+      className="h-6 gap-1.5 rounded-full border-status-unverified/40 bg-secondary px-2 text-xs font-medium capitalize text-foreground"
     >
-      <ShieldAlert className="size-3" aria-hidden="true" />
+      <span className="size-1.5 shrink-0 rounded-full bg-status-unverified" aria-hidden="true" />
       <span>{status.replace(/_/g, " ")}</span>
     </Badge>
   );
@@ -59,54 +57,65 @@ export function HistoryRow({ entry }: { entry: RunHistoryEntryDto }) {
     entry.status === "awaiting_approval";
 
   return (
-    <div
+    <tr
       data-animate-item
-      className="flex flex-col gap-3 px-4 py-3.5 transition-colors hover:bg-muted/25 lg:flex-row lg:items-center lg:justify-between"
+      className="transition-colors duration-[var(--duration-state)] hover:bg-secondary/60"
     >
-      <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-sm font-medium text-foreground">
-            {entry.agentName}
-          </span>
-          <StatusBadge status={entry.status} />
-          <VerificationCompactBadge status={entry.verificationStatus} />
-          <Badge variant="outline" className="font-mono text-xs">
-            Harness v{entry.harnessConfigVersion}
-          </Badge>
-          {entry.agentDeleted ? (
-            <Badge variant="outline" className="text-xs text-muted-foreground">
-              Snapshot preserved
-            </Badge>
-          ) : null}
-        </div>
-
-        <p className="line-clamp-2 max-w-[75ch] text-xs leading-relaxed text-muted-foreground">
-          {entry.objectiveSummary}
-        </p>
-
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-          <span className="inline-flex items-center gap-1">
-            <OutputIcon className="size-3.5" aria-hidden="true" />
-            <span>{formatOutputFormatLabel(entry.outputFormat)}</span>
-          </span>
-          <span className="font-mono tabular-nums">
-            {entry.totalSteps} {entry.totalSteps === 1 ? "step" : "steps"}
-          </span>
-          {entry.durationMs !== null ? (
-            <span className="font-mono tabular-nums">
-              {formatDurationMs(entry.durationMs)}
+      <td className="px-3 py-2.5 align-middle">
+        <div className="flex min-w-0 flex-col gap-1">
+          <Link
+            href={`/workspace/${entry.agentId}?runId=${entry.id}`}
+            prefetch={false}
+            className="line-clamp-2 max-w-md text-[13px] font-medium text-foreground underline-offset-4 hover:text-primary-text hover:underline"
+          >
+            {entry.objectiveSummary}
+          </Link>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground md:hidden">
+            <span>{entry.agentName}</span>
+            <span className="font-mono tabular-nums">Harness v{entry.harnessConfigVersion}</span>
+          </div>
+          <div className="hidden flex-wrap items-center gap-2 text-[11px] text-muted-foreground md:flex">
+            <span className="inline-flex items-center gap-1">
+              <OutputIcon className="size-3" aria-hidden="true" />
+              <span>{formatOutputFormatLabel(entry.outputFormat)}</span>
             </span>
-          ) : null}
-          <span className="font-mono tabular-nums">
-            Created {formatRelativeOrShortDate(entry.createdAt)}
-          </span>
-          <span className="font-mono tabular-nums">
-            Updated {formatRelativeOrShortDate(entry.updatedAt)}
-          </span>
+            <span className="font-mono tabular-nums">
+              Harness v{entry.harnessConfigVersion}
+            </span>
+            {entry.agentDeleted ? (
+              <Badge variant="outline" className="h-5 text-[11px] text-muted-foreground">
+                Snapshot preserved
+              </Badge>
+            ) : null}
+          </div>
         </div>
-      </div>
+      </td>
 
-      <div className="flex shrink-0 flex-wrap items-center gap-2.5 lg:justify-end">
+      <td className="hidden px-3 py-2.5 align-middle text-[13px] text-muted-foreground md:table-cell">
+        {entry.agentName}
+      </td>
+
+      <td className="px-3 py-2.5 align-middle whitespace-nowrap">
+        <StatusBadge status={entry.status} />
+      </td>
+
+      <td className="hidden px-3 py-2.5 align-middle whitespace-nowrap lg:table-cell">
+        <VerificationCompactBadge status={entry.verificationStatus} />
+      </td>
+
+      <td className="hidden px-3 py-2.5 text-right align-middle font-mono text-xs text-muted-foreground tabular-nums whitespace-nowrap sm:table-cell">
+        {entry.totalSteps}
+      </td>
+
+      <td className="hidden px-3 py-2.5 text-right align-middle font-mono text-xs text-muted-foreground tabular-nums whitespace-nowrap xl:table-cell">
+        {entry.durationMs !== null ? formatDurationMs(entry.durationMs) : "—"}
+      </td>
+
+      <td className="hidden px-3 py-2.5 text-right align-middle font-mono text-xs text-muted-foreground tabular-nums whitespace-nowrap md:table-cell">
+        {formatRelativeOrShortDate(entry.updatedAt)}
+      </td>
+
+      <td className="hidden px-3 py-2.5 text-right align-middle text-xs text-muted-foreground whitespace-nowrap sm:table-cell">
         {entry.availableArtifactCount > 0 ? (
           <Badge variant="secondary" className="gap-1 tabular-nums text-xs">
             <Paperclip aria-hidden="true" />
@@ -120,9 +129,11 @@ export function HistoryRow({ entry }: { entry: RunHistoryEntryDto }) {
             {entry.deletedArtifactCount} deleted
           </Badge>
         ) : (
-          <span className="text-xs text-muted-foreground">No files</span>
+          <span>None</span>
         )}
+      </td>
 
+      <td className="px-3 py-2.5 text-right align-middle whitespace-nowrap">
         <Link
           href={`/workspace/${entry.agentId}?runId=${entry.id}`}
           prefetch={false}
@@ -132,9 +143,9 @@ export function HistoryRow({ entry }: { entry: RunHistoryEntryDto }) {
           })}
         >
           <span>Open Run</span>
-          <ArrowUpRight data-icon="inline-end" aria-hidden="true" />
+          <ArrowUpRight data-icon="inline-end" strokeWidth={1.5} aria-hidden="true" />
         </Link>
-      </div>
-    </div>
+      </td>
+    </tr>
   );
 }

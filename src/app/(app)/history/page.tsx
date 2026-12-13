@@ -1,6 +1,6 @@
 import { Suspense } from "react";
 import Link from "next/link";
-import { Bot } from "lucide-react";
+import { History } from "lucide-react";
 import HistoryLoading from "@/app/(app)/history/loading";
 import { RunHistoryClient } from "@/components/history/run-history";
 import { PageContainer } from "@/components/layout/page-container";
@@ -29,7 +29,7 @@ async function HistoryContent() {
 
       {history.status === "uninitialized" ? (
         <EmptyState
-          icon={Bot}
+          icon={History}
           title="Demo workspace session initializing"
           description="Your isolated demo workspace session is preparing. Reload once ready to browse runs recorded in this browser workspace."
           actionLabel="Go to Dashboard"

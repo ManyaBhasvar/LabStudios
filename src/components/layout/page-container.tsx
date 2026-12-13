@@ -12,8 +12,8 @@ export function PageContainer({
   return (
     <div
       className={cn(
-        "mx-auto flex w-full flex-col gap-8 px-4 py-6 sm:px-6 lg:px-8",
-        fullWidth ? "max-w-none" : "max-w-7xl",
+        "flex w-full flex-col gap-6 p-4 lg:p-6",
+        fullWidth ? "max-w-none" : "max-w-[1600px]",
         className
       )}
     >

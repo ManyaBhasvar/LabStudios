@@ -237,7 +237,7 @@ export function AgentWorkspace({
       </div>
 
       {/* Single DOM instance: 3 columns on xl+, switched via mobileView below xl */}
-      <div className="grid gap-6 xl:grid-cols-[230px_minmax(0,1fr)_360px]">
+      <div className="grid gap-5 xl:grid-cols-[240px_minmax(0,1fr)_320px]">
         <aside
           aria-label="Agent runs sidebar"
           className="hidden min-w-0 xl:block xl:max-h-[calc(100vh-10.5rem)] xl:overflow-y-auto xl:pr-1"

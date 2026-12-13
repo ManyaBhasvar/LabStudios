@@ -14,16 +14,16 @@ export function PageHeading({
   return (
     <div
       className={cn(
-        "flex flex-col gap-4 border-b border-border pb-5 sm:flex-row sm:items-end sm:justify-between",
+        "flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between",
         className
       )}
     >
-      <div className="flex flex-col gap-1.5">
-        <h1 className="text-2xl font-semibold tracking-tight text-foreground">
+      <div className="flex flex-col gap-1">
+        <h1 className="text-[20px] font-semibold leading-[28px] tracking-[-0.02em] text-foreground">
           {title}
         </h1>
         {description ? (
-          <p className="max-w-2xl text-sm leading-relaxed text-muted-foreground">
+          <p className="max-w-2xl text-sm leading-5 text-muted-foreground">
             {description}
           </p>
         ) : null}
@@ -56,7 +56,7 @@ export function SectionHeading({
       )}
     >
       <div className="flex flex-col gap-0.5">
-        <h2 className="text-base font-medium tracking-tight text-foreground">
+        <h2 className="text-[15px] font-semibold leading-[22px] tracking-[-0.01em] text-foreground">
           {title}
         </h2>
         {description ? (

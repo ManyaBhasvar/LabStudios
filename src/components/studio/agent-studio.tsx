@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { animate, createScope } from "animejs";
-import { AlertCircle, CheckCircle2, Sparkles } from "lucide-react";
+import { AlertCircle, CheckCircle2, Layers } from "lucide-react";
 import {
   GuardedLink,
   useUnsavedNavigationGuard,
@@ -435,15 +435,15 @@ export function AgentStudio({
             {templateId ? (
               <Badge
                 variant="outline"
-                className="border-primary/45 bg-primary/15 text-primary-text"
+                className="h-6 gap-1.5 rounded-full border-border bg-secondary px-2.5 text-xs font-medium text-foreground"
               >
-                <Sparkles className="size-3" aria-hidden="true" />
+                <Layers className="size-3 text-primary-text" aria-hidden="true" />
                 <span>{templateId}</span>
               </Badge>
             ) : null}
             <GuardedLink
               href="/templates/scholarship-discovery"
-              className={buttonVariants({ variant: "outline", size: "sm" })}
+              className={buttonVariants({ variant: "outline", size: "default" })}
             >
               Scholarship Template
             </GuardedLink>
@@ -451,7 +451,7 @@ export function AgentStudio({
               <button
                 type="button"
                 onClick={handleOpenWorkspace}
-                className={buttonVariants({ variant: "default", size: "sm" })}
+                className={buttonVariants({ variant: "default", size: "default" })}
               >
                 <span>Open Workspace</span>
               </button>
@@ -491,7 +491,7 @@ export function AgentStudio({
       <form
         noValidate
         onSubmit={handleSubmit}
-        className="grid gap-6 lg:grid-cols-[210px_minmax(0,1fr)] xl:grid-cols-[210px_minmax(0,1fr)_310px]"
+        className="grid gap-6 lg:grid-cols-[180px_minmax(0,1fr)] xl:grid-cols-[180px_minmax(0,1fr)_280px]"
       >
         <StudioNavigation
           activeSection={activeSection}

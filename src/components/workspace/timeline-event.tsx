@@ -23,6 +23,7 @@ function formatTimeUtcShort(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
   return date.toLocaleTimeString("en-US", {
+    timeZone: "UTC",
     hour12: false,
     hour: "2-digit",
     minute: "2-digit",

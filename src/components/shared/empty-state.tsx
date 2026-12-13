@@ -21,21 +21,23 @@ export function EmptyState({
   return (
     <div
       className={cn(
-        "flex flex-col items-start gap-3 rounded-lg border border-dashed border-border bg-card/40 p-6",
+        "flex flex-col items-center justify-center gap-3 rounded-lg border border-border bg-card px-6 py-10 text-center",
         className
       )}
     >
-      <div className="flex items-center gap-2.5 text-foreground">
-        <Icon className="size-4 text-muted-foreground" aria-hidden="true" />
-        <p className="text-sm font-medium">{title}</p>
+      <div className="flex size-9 items-center justify-center rounded-md border border-border bg-secondary text-muted-foreground">
+        <Icon className="size-4" strokeWidth={1.5} aria-hidden="true" />
       </div>
-      <p className="max-w-lg text-sm leading-relaxed text-muted-foreground">
-        {description}
-      </p>
+      <div className="flex max-w-md flex-col gap-1">
+        <p className="text-sm font-semibold text-foreground">{title}</p>
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          {description}
+        </p>
+      </div>
       {actionLabel && actionHref ? (
         <Link
           href={actionHref}
-          className={buttonVariants({ variant: "outline", size: "sm" })}
+          className={buttonVariants({ variant: "default", size: "default" })}
         >
           {actionLabel}
         </Link>

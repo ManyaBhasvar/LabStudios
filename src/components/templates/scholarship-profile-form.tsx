@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { ShieldCheck, Sparkles } from "lucide-react";
+import { ShieldCheck, SlidersHorizontal } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -299,7 +299,7 @@ export function ScholarshipProfileForm({
                 size="sm"
                 onClick={handleLoadSample}
               >
-                <Sparkles className="size-3.5 text-primary-text" aria-hidden="true" />
+                <SlidersHorizontal className="size-3.5 text-primary-text" aria-hidden="true" />
                 <span>Load Sample Profile</span>
               </Button>
               <Button

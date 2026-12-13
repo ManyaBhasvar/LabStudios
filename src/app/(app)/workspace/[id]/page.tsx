@@ -1,6 +1,6 @@
 import { Suspense } from "react";
 import Link from "next/link";
-import { Bot } from "lucide-react";
+import { Workflow } from "lucide-react";
 import WorkspaceLoading from "@/app/(app)/workspace/[id]/loading";
 import { PageContainer } from "@/components/layout/page-container";
 import { EmptyState, ErrorState } from "@/components/shared/empty-state";
@@ -30,7 +30,7 @@ async function WorkspaceContent({
     return (
       <PageContainer>
         <EmptyState
-          icon={Bot}
+          icon={Workflow}
           title="Demo workspace session not ready"
           description="Your workspace session cookie is still initializing or expired. Return to My Agents or reload to initialize an isolated session."
           actionLabel="Go to My Agents"
@@ -55,7 +55,7 @@ async function WorkspaceContent({
     <PageContainer>
       <div className="flex flex-col gap-4 rounded-lg border border-border bg-card p-6">
         <div className="flex items-center gap-2.5 text-foreground">
-          <Bot className="size-4 text-muted-foreground" aria-hidden="true" />
+          <Workflow className="size-4 text-muted-foreground" aria-hidden="true" />
           <h1 className="text-lg font-semibold">Workspace not found</h1>
         </div>
         <p className="max-w-lg text-sm leading-relaxed text-muted-foreground">

@@ -1,5 +1,5 @@
 import type { LucideIcon } from "lucide-react";
-import { Bot, History, LayoutDashboard, LayoutGrid, PlusSquare } from "lucide-react";
+import { History, LayoutDashboard, LayoutGrid, PlusSquare, Workflow } from "lucide-react";
 
 export interface NavItem {
   label: string;
@@ -31,7 +31,7 @@ export const APP_NAVIGATION_GROUPS: readonly NavGroup[] = [
       {
         label: "My Agents",
         href: "/agents",
-        icon: Bot,
+        icon: Workflow,
         description: "Configured agents in your workspace",
       },
       {

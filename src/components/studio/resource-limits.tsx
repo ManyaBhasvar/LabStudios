@@ -63,7 +63,7 @@ export function ResourceLimits({
               className="flex flex-col gap-1 rounded-lg border border-border bg-card p-3.5"
             >
               <dt className="text-xs text-muted-foreground">{row.label}</dt>
-              <dd className="font-mono text-sm font-medium text-foreground">
+              <dd className="font-mono text-sm font-medium tabular-nums text-foreground">
                 {row.value}
               </dd>
             </div>

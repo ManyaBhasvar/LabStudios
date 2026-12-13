@@ -78,10 +78,45 @@ export function HistoryList({
         ) : null}
       </div>
 
-      <MotionStaggerGroup className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">
-        {items.map((entry) => (
-          <HistoryRow key={entry.id} entry={entry} />
-        ))}
+      <MotionStaggerGroup className="w-full overflow-x-auto rounded-lg border border-border bg-card">
+        <table className="w-full border-collapse text-left">
+          <thead>
+            <tr className="border-b border-border bg-secondary">
+              <th scope="col" className="px-3 py-2 text-xs font-medium text-muted-foreground">
+                Objective
+              </th>
+              <th scope="col" className="hidden px-3 py-2 text-xs font-medium text-muted-foreground md:table-cell">
+                Agent
+              </th>
+              <th scope="col" className="px-3 py-2 text-xs font-medium text-muted-foreground">
+                Status
+              </th>
+              <th scope="col" className="hidden px-3 py-2 text-xs font-medium text-muted-foreground lg:table-cell">
+                Verification
+              </th>
+              <th scope="col" className="hidden px-3 py-2 text-right text-xs font-medium text-muted-foreground sm:table-cell">
+                Steps
+              </th>
+              <th scope="col" className="hidden px-3 py-2 text-right text-xs font-medium text-muted-foreground xl:table-cell">
+                Duration
+              </th>
+              <th scope="col" className="hidden px-3 py-2 text-right text-xs font-medium text-muted-foreground md:table-cell">
+                Updated
+              </th>
+              <th scope="col" className="hidden px-3 py-2 text-right text-xs font-medium text-muted-foreground sm:table-cell">
+                Artifacts
+              </th>
+              <th scope="col" className="px-3 py-2 text-right text-xs font-medium text-muted-foreground">
+                <span className="sr-only">Action</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border">
+            {items.map((entry) => (
+              <HistoryRow key={entry.id} entry={entry} />
+            ))}
+          </tbody>
+        </table>
       </MotionStaggerGroup>
 
       {hasMore ? (

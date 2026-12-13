@@ -34,34 +34,34 @@ export function PermissionsSummary({
       </div>
       <div>
         <dl className="divide-y divide-border rounded-lg border border-border bg-card text-sm">
-          <div className="flex flex-wrap items-center justify-between gap-2 p-3.5">
-            <dt className="text-muted-foreground">Destructive actions</dt>
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+            <dt className="text-xs font-medium text-muted-foreground">Destructive actions</dt>
             <dd className="flex items-center gap-1.5 font-medium text-foreground">
               <ShieldCheck className="size-4 text-success" aria-hidden="true" />
               <span>Disabled by default (approval-gated)</span>
             </dd>
           </div>
-          <div className="flex flex-wrap items-center justify-between gap-2 p-3.5">
-            <dt className="text-muted-foreground">Workspace ownership</dt>
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+            <dt className="text-xs font-medium text-muted-foreground">Workspace ownership</dt>
             <dd className="font-medium text-foreground">
               Scoped strictly to signed demo session cookie
             </dd>
           </div>
-          <div className="flex flex-wrap items-center justify-between gap-2 p-3.5">
-            <dt className="text-muted-foreground">Verification bypass</dt>
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+            <dt className="text-xs font-medium text-muted-foreground">Verification bypass</dt>
             <dd className="font-medium text-foreground">
               Blocked (Evidence Ledger required before finish)
             </dd>
           </div>
-          <div className="flex flex-wrap items-center justify-between gap-2 p-3.5">
-            <dt className="text-muted-foreground">Run definition snapshot</dt>
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+            <dt className="text-xs font-medium text-muted-foreground">Run definition snapshot</dt>
             <dd className="font-medium text-foreground">
               Frozen immutably at run start
             </dd>
           </div>
           {templateId ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 p-3.5">
-              <dt className="text-muted-foreground">Template association</dt>
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+              <dt className="text-xs font-medium text-muted-foreground">Template association</dt>
               <dd className="font-mono text-xs text-primary-text">
                 {templateId}
               </dd>

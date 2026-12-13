@@ -56,10 +56,10 @@ export function RunSidebar({
                     onClick={() => onSelectRun(run.id)}
                     aria-current={isSelected ? "true" : undefined}
                     className={cn(
-                      "flex w-full flex-col gap-2 px-3 py-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      "flex w-full flex-col gap-2 border-l-2 px-3 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                       isSelected
-                        ? "bg-primary/12"
-                        : "hover:bg-muted/50"
+                        ? "border-l-indigo bg-accent text-accent-foreground"
+                        : "border-l-transparent hover:bg-secondary/60"
                     )}
                   >
                     <p className="line-clamp-2 text-xs font-medium leading-snug text-foreground">

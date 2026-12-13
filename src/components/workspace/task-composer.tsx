@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Loader2, Play, Sparkles } from "lucide-react";
+import { Loader2, Play, SlidersHorizontal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -169,7 +169,7 @@ export function TaskComposer({
                 setValidationError(null);
               }}
             >
-              <Sparkles
+              <SlidersHorizontal
                 data-icon="inline-start"
                 className="text-primary-text"
                 aria-hidden="true"
