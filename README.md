@@ -12,13 +12,83 @@ Built for **Edvinci AI Hackathon 2026** — **Problem Statement PS-04**: *Build 
 
 **Dynamic AI Agent Studio** is a no-code platform for creating, customizing, saving, and running specialized AI agents powered by a shared, reliability-first execution harness. Rather than forcing users to pick manual plan or execution modes, the platform's harness is designed to determine its execution strategy automatically while handling context, recovery, checkpoints, and verification.
 
+## Real-World Use Case and Judge Quickstart
+
+### Who It Is Built For
+
+The intended user is a Class 11 higher-secondary student in Gujarat, India, who needs to research educational scholarships without manually searching numerous websites and comparing complicated eligibility requirements.
+
+Real human-participant validation has not yet been completed.
+
+### The Task
+
+Research potentially suitable scholarships, examine academic and financial eligibility, check application availability, identify official application links and generate an evidence-backed Excel comparison workbook.
+
+### Sample Input
+
+- Country: India
+- State: Gujarat
+- Class: 11
+- Stream: Science
+- Academic marks: 90%
+- Household income: Unknown
+- Scholarship preference: Merit-based scholarships and educational support
+
+This is a fictional demonstration profile.
+
+### Try It Yourself
+
+1. Open https://dynamic-agent-studio.vercel.app
+2. Navigate to Templates.
+3. Select Scholarship Discovery Agent.
+4. Load the sample student profile.
+5. Review and save the configuration.
+6. Open the Agent Workspace.
+7. Submit the demonstration objective below.
+8. Observe the execution plan, tool calls and progress.
+9. Open the Dynamic Harness Inspector and inspect the Verify tab.
+10. Download the generated Excel workbook.
+11. Review the eligibility analysis, sources and unresolved requirements.
+
+### Demonstration Objective
+
+> Research at least two distinct scholarship opportunities potentially suitable for a Class 11 Science student in Gujarat, India, with 90% academic marks.
+>
+> Prioritize verified currently open applications. Examine eligibility requirements, benefits, application deadlines and official application links using retrieved supporting sources.
+>
+> Household income is unknown, so do not assume financial eligibility.
+>
+> Generate an Excel comparison workbook and clearly identify information that could not be verified.
+
+### Measured Evaluation
+
+| Measurement | Manual research | Agent-assisted research |
+| --- | --- | --- |
+| Human-participant timing | Not measured | Not measured |
+| Comparable end-to-end task duration | Not measured | Not measured |
+| Human-validated time savings | Not established | Not established |
+
+An independent AI-assisted Round 3 production QA run took 2 minutes and 25 seconds and generated a downloadable scholarship workbook containing two tentative research leads, but zero verified currently open scholarships.
+
+That historical run experienced a late objective-length validation failure, which was subsequently corrected.
+
+This duration represents an observed execution time, not a successful task-completion benchmark or a human-validated time-saving measurement.
+
+Subsequent local live testing verified that a 744-character objective could produce a useful workbook and correctly terminate as Partially Completed when no verified open opportunities were established.
+
+Genuine manual-versus-agent human benchmarking remains pending.
+
+Do not claim that this pending requirement has been fully satisfied.
+
+---
+
 ## Core Product Pillars
 
-1. **Dynamic AI Agent Studio** *(No-Code Agent Studio & Template Setup Ready — Live Run Workspace Deferred to Checkpoint 12)*
+1. **Dynamic AI Agent Studio** *(Implemented)*
    A no-code interface where users define, customize, persist, and inspect specialized AI agents without writing orchestration code (`/studio/new`, `/studio/[id]`, `/templates/scholarship-discovery`).
-2. **Dynamic AI Harness** *(Adaptive Harness, Crash Recovery & Resource Governor Operational — Approval & Inspector UI Deferred)*
-   A shared two-loop execution system (`Decide -> Execute -> Observe` inner loop + `Monitor -> Evaluate -> Reconfigure -> Resume` outer adaptation loop) providing compiled versioned runtime configurations, layered adaptive context management (`C0`–`C6`), execution intelligence & loop prevention, bounded replanning, dynamic capability exposure, trusted runtime skills, persistent checkpoint validation & crash reconciliation (`operation_journal`), and a multi-layer `ResourceGovernor`. Approval workflow UI, scholarship verifier, and Inspector UI belong to subsequent checkpoints.
-3. **Scholarship Discovery Agent** *(Planned Flagship Agent)*
+2. **Dynamic AI Harness** *(Implemented)*
+   A shared two-loop execution system (`Decide -> Execute -> Observe` inner loop + `Monitor -> Evaluate -> Reconfigure -> Resume` outer adaptation loop) providing compiled versioned runtime configurations, layered adaptive context management (`C0`–`C6`), execution intelligence & loop prevention, bounded replanning, dynamic capability exposure, trusted runtime skills, persistent checkpoint validation & crash reconciliation (`operation_journal`), and a multi-layer `ResourceGovernor`. The same harness also backs the Live Agent Workspace, the Dynamic Harness Inspector (`Config`, `Intel`, `Usage`, `Verify` tabs), the evidence-based verification engine, and the interactive human approval workflow.
+3. **Scholarship Discovery Agent** *(Implemented flagship agent)*
    Our flagship end-to-end agent operating on the shared harness to search live scholarship sources, analyze student eligibility, verify findings against real sources, and generate downloadable scholarship spreadsheets.
 
 ---
@@ -33,12 +103,13 @@ Built for **Edvinci AI Hackathon 2026** — **Problem Statement PS-04**: *Build 
 
 ## Technology Stack
 
-### Installed & Implemented (Checkpoints 01–04)
-- **Framework:** Next.js `16.5.1` (App Router, `src/` directory, `src/proxy.ts`)
-- **UI & Styling:** React `19.3.1`, TypeScript `5.x`, Tailwind CSS `4.3.3`, shadcn/ui (`base-nova`), Lucide React `1.90.0`
-- **Database & Private Storage:** `@supabase/supabase-js` `2.120.0`, `server-only` `0.0.1`, Zod `4.6.7`, Supabase PostgreSQL 17, Supabase private Storage bucket (`artifacts`)
-- **AI & Tooling:** `@google/genai` `3.9.0`, Tavily Search & Extract REST APIs (server-side `fetch`), `exceljs` `4.4.0`
+### Installed & Implemented (final release)
+- **Framework:** Next.js `16.5.1` (App Router, `src/` directory, `src/proxy.ts`), React `19.3.1`, TypeScript `5.x`
+- **UI & Styling:** Tailwind CSS `4.3.3`, shadcn/ui (`base-nova`), Base UI (`@base-ui/react` `1.9.0`), Lucide React `1.90.0`, Anime.js `5.0.1` (scoped, reduced-motion-aware transitions), Inter and JetBrains Mono typography, dark and light themes
+- **Database & Private Storage:** `@supabase/supabase-js` `2.120.0`, `@supabase/ssr` `0.12.7`, `server-only` `0.0.1`, Zod `4.6.7`, Supabase PostgreSQL 17, Supabase private Storage bucket (`artifacts`)
+- **AI & Tooling:** Google Gemini via `@google/genai` `3.9.0` (model `gemini-3.5-flash-lite`), Tavily Search & Extract REST APIs (server-side `fetch`), `exceljs` `4.4.0`
 - **Testing & Quality:** Vitest `5.1.2`, Playwright `1.66.0`, ESLint `9.39.5`
+- **Hosting:** Vercel (project `dynamic-agent-studio`, deployed from the `main` branch by the GitHub integration)
 
 ---
 
@@ -246,7 +317,8 @@ Configure in `.env.local` (and Vercel project environment variables; never commi
 - **Checkpoint 14 (Completed):** Full end-to-end integration assurance, security verification, clean worktree release build verification, critical P0 fix enforcing scholarship requested-quantity/open-deadline/eligibility/primary-source completion verification (`Cases A–E` regressions + safe `partially_completed` termination when completion loops exhaust replanning), full unit (`31` files / `155` tests), deterministic evaluation (`11/11`), all 9 Supabase integration suites, multi-viewport UI/a11y/Impeccable audit (`36` route×viewport combinations), Playwright E2E (`11/11`), and live production verification on `https://dynamic-agent-studio.vercel.app` (both `Scholarship Discovery Agent` Workflow A and zero-code `Course Research Assistant` Workflow B). See [docs/INTEGRATION_TEST_REPORT.md](docs/INTEGRATION_TEST_REPORT.md).
 - **Checkpoint 15 (Completed):** Round 2 reliability hardening — generic objective verification (`R2-01`), scholarship education-level and academic eligibility correction (`R2-02`), unchanged-evidence completion guards (`R2-03`), relevance ranking explanation (`R2-04`), supported-only eligibility assessment (`R2-05`), unsaved Studio navigation guard (`R2-06`), summary/artifact consistency (`R2-07`), and snapshot-version clarity (`R2-08`).
 - **Checkpoint 16 (Completed):** Reference-driven frontend redesign (Inter + JetBrains Mono, dark `#0E0F12` surface system, compact 48px header, 240px collapsible sidebar, three-panel Workspace), working light/dark theme toggle without hydration mismatch, release verification and production deployment of commit `9c3a0f5`. See [docs/FINAL_RELEASE_REPORT.md](docs/FINAL_RELEASE_REPORT.md).
-- **Not Yet Implemented:** Genuine human-participant validation pilots and independent Round 3 acceptance.
+- **Checkpoint 17 (Completed):** Round 3 reliability hotfix (`R3-01`–`R3-06`) with 25 new regression tests, controlled Markdown and long-objective live acceptance runs, production deployment of commit `59dd7a2`, and removal of the workspace identifier from the top header (`38d0415`). See [docs/ROUND3_HOTFIX_REPORT.md](docs/ROUND3_HOTFIX_REPORT.md).
+- **Not Yet Implemented:** Genuine human-participant validation pilots and human-validated time-saving measurements.
 
 ---
 
@@ -257,7 +329,7 @@ Configure in `.env.local` (and Vercel project environment variables; never commi
 - **`/dashboard` (`src/app/(app)/dashboard/page.tsx`):** Workspace overview powered by server-only owner-scoped PostgreSQL reads (`Total Agents`, `Total Runs`, `Completed Runs`, `Available Artifacts`), recent agents, recent execution activity with accessible `StatusBadge` icons/labels, featured `Scholarship Discovery Agent` spotlight, and honest empty/error states.
 - **`/agents` (`src/app/(app)/agents/page.tsx`):** Read-only owner-scoped inventory of saved agents showing description, output format, enabled tool count, version, and updated date without nonfunctional action buttons.
 - **`/templates` (`src/app/(app)/templates/page.tsx`):** Connected directly to `listAgentTemplates()` (`src/templates/registry.ts`), presenting the registered **Scholarship Discovery Agent** blueprint, authorized tools/skills, safety bounds, and 3-sheet `.xlsx` deliverable structure.
-- **Navigation Shell (`src/components/layout/`):** Persistent `240px` desktop sidebar (`Overview` → Dashboard; `Build` → My Agents, Templates), accessible mobile `Sheet` drawer for narrow viewports (`390×844` / `768×1024`), top header showing `Demo Workspace` + 8-char signed workspace prefix, skip-to-content link, and `<Suspense>` + `loading.tsx` skeletons compatible with Next.js 16 `cacheComponents`.
+- **Navigation Shell (`src/components/layout/`):** Persistent `240px` desktop sidebar (`Overview` → Dashboard; `Build` → My Agents, Templates), accessible mobile `Sheet` drawer for narrow viewports (`390×844` / `768×1024`), top header showing the current section breadcrumb and the theme toggle, signed workspace label in the sidebar and mobile drawer, skip-to-content link, and `<Suspense>` + `loading.tsx` skeletons compatible with Next.js 16 `cacheComponents`.
 
 ### Design System, Motion & UI/UX Tooling Compliance
 - **UI/UX Pro Max:** Applied `search.py` queries (`--design-system --density 7 --motion 3`, `--domain ux`, `--domain typography`, `--stack nextjs`) establishing compact console hierarchy, keyboard focus visibility, and RSC boundaries.
@@ -310,7 +382,73 @@ See [docs/BUILD_STATUS.md](docs/BUILD_STATUS.md) for detailed checkpoint trackin
 
 ---
 
-## AI Assistant & Dependency Disclosure
+## Final Engineering Evidence
+
+| Evidence type | Result | Command or source |
+| --- | --- | --- |
+| Unit tests (mocked providers and tools) | 236 passing tests in 36 files | `npm test` |
+| Controlled evaluation blocks | 11 passing | `npm run test:evaluation` |
+| Supabase integration suites (real database and private Storage) | 9 passing suites | `npm run test:integration` and the eight route-specific suites listed in [Available npm Scripts](#available-npm-scripts) |
+| Browser end-to-end tests | 13 passing | `npm run test:e2e` |
+| ESLint | Pass, no warnings | `npm run lint` |
+| TypeScript | Pass | `npm run typecheck` |
+| Production build | Pass, 17 route entries | `npm run build` |
+| Independent AI-assisted QA | Three rounds (Round 1 defects `QA-01`–`QA-05`, Round 2 `R2-01`–`R2-08`, Round 3 `R3-01`–`R3-06`) | [docs/BUILD_STATUS.md](docs/BUILD_STATUS.md), [docs/ROUND3_HOTFIX_REPORT.md](docs/ROUND3_HOTFIX_REPORT.md) |
+| Local live executions (real Gemini and Tavily) | One controlled Markdown run ended `completed` with 7/7 criteria; one 744-character scholarship run ended `partially_completed` with 3/4 criteria and a 3-sheet workbook | [docs/ROUND3_HOTFIX_REPORT.md](docs/ROUND3_HOTFIX_REPORT.md) |
+| Public production checks | `/api/health` and `/api/session` return 200; `/`, `/dashboard`, `/agents`, `/templates`, `/templates/scholarship-discovery`, `/studio/new` and `/history` return 200 | `https://dynamic-agent-studio.vercel.app` |
+| Genuine human validation | Not performed | — |
+
+How to read this table:
+
+- **Controlled tests** use mocked AI providers and mocked web tools. They prove deterministic logic, schemas, budgets and verification rules. They do not prove live model behaviour.
+- **Integration suites** use a real Supabase database and the real private Storage bucket, with fixture AI and Tavily responses.
+- **Local live executions** used real Gemini and Tavily calls on the developer machine. They were run once per case and were not restarted to obtain a better result.
+- **Production testing** covers health, session and page loading of the deployed revision. Live research on production is limited by external provider quota and was not repeated.
+- **Human validation** is still missing. No human participant has run the workflow, and no time saving has been measured.
+
+---
+
+## AI and Technology Disclosure
+
+### Libraries and Services
+
+| Technology | Role in this project |
+| --- | --- |
+| Next.js `16.5.1` | Application framework (App Router, server components, route handlers) |
+| React `19.3.1` | User interface rendering |
+| TypeScript `5.x` | Typed application and test code |
+| Tailwind CSS `4.3.3` | Styling system and design tokens |
+| shadcn/ui (`base-nova`) | UI primitives (button, card, dialog, tabs, sheet, tooltip, and others) |
+| Base UI (`@base-ui/react`) | Accessible primitive behaviour behind the shadcn/ui components |
+| Anime.js `5.0.1` | Scoped entrance transitions with `prefers-reduced-motion` support |
+| Supabase | PostgreSQL database, migrations, atomic RPCs, and private Storage bucket |
+| Google Gemini (`@google/genai`) | Reasoning and structured output (`gemini-3.5-flash-lite`) |
+| Tavily | Web search and webpage extraction APIs |
+| ExcelJS `4.4.0` | In-memory `.xlsx` workbook generation and verification |
+| Zod `4.6.7` | Runtime schema validation for inputs, outputs and tool arguments |
+| Vitest `5.1.2` | Unit, integration and controlled evaluation tests |
+| Playwright `1.66.0` | Browser end-to-end tests |
+| Vercel | Hosting and deployment of the `main` branch |
+
+### AI-Assisted Development and Testing Resources
+
+AI assistants were used to write code, tests, migrations and documentation, and to review and audit the result. The resources used were Google Antigravity, ChatGPT, Codex, DeepSeek and ChatGPT Dot.
+
+What the repository records separately:
+
+- **ChatGPT Dot** performed the three independent QA evaluations. Its Round 1, Round 2 and Round 3 defect reports are preserved in [docs/](docs).
+- **Codebuff** is recorded as the implementation assistant in the commit footers of the release commits.
+- The other assistants were used for review, analysis and drafting. Their individual contributions are not separated in the commit history.
+
+Limits of this disclosure:
+
+- No AI assistant performed human-participant validation.
+- No AI assistant measured time savings.
+- Reported test counts come from the commands in [Final Engineering Evidence](#final-engineering-evidence), not from any AI summary.
+
+---
+
+## Dependency History
 
 - Code, migrations, fixtures, tests, and documentation were developed with AI engineering assistance during Edvinci AI Hackathon 2026.
 - Checkpoint 04 added `exceljs` (`4.4.0`) for in-memory XLSX workbook generation and used native server-side `fetch` for Tavily REST APIs.
