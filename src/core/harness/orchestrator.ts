@@ -955,6 +955,7 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
           ],
           harnessConfig: cfgCommit.harnessConfig,
           harnessConfigVersion: cfgCommit.harnessConfigVersion,
+          verificationReport: workingTaskState.latestVerificationReport ?? undefined,
           checkpoint: {
             completed_step_index: usage.stepsExecuted,
             harness_config: cfgCommit.checkpointHarnessConfig,
@@ -1221,6 +1222,7 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
             ],
             harnessConfig: cfgCommit.harnessConfig,
             harnessConfigVersion: cfgCommit.harnessConfigVersion,
+            verificationReport: workingTaskState.latestVerificationReport ?? undefined,
             checkpoint: {
               completed_step_index: usage.stepsExecuted,
               harness_config: cfgCommit.checkpointHarnessConfig,
@@ -1706,6 +1708,7 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
           evidence: evidenceRecords,
           artifacts: existingArtifacts,
           artifactStorage: this.artifactStorage,
+          userRequest: run.user_request,
         });
 
         events.push(...verification.events);
@@ -1819,6 +1822,57 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
                   reason: rejectionReason,
                 })
               );
+            } else {
+              const hasUsefulWork =
+                nextTaskState.generatedArtifactIds.length > 0 ||
+                nextTaskState.observations.some((o) => o.status === "completed");
+              const terminalStatus: RunStatus = hasUsefulWork
+                ? "partially_completed"
+                : "failed";
+              events.push(
+                buildRunEvent(
+                  terminalStatus === "partially_completed"
+                    ? "run_partially_completed"
+                    : "run_failed",
+                  `Run ended as ${terminalStatus}: ${rejectionReason}`
+                ),
+                buildRunEvent(
+                  "checkpoint_saved",
+                  "Saved terminal checkpoint after exhausting completion recovery."
+                )
+              );
+              const termRes = await commitRunAdvanceForOwner(this.client, {
+                runId,
+                ownerId: context.ownerId,
+                leaseToken,
+                nextStatus: terminalStatus,
+                nextStage: "finalizing",
+                usageCounters: usage as unknown as Record<string, unknown>,
+                totalSteps: usage.stepsExecuted,
+                totalTokens: usage.totalTokens,
+                totalToolCalls: usage.logicalToolCalls,
+                markCompleted: true,
+                errorInfo: {
+                  code: "UNRESOLVED_COMPLETION_REQUIREMENTS",
+                  message: rejectionReason,
+                },
+                events,
+                harnessConfig: cfgCommit.harnessConfig,
+                harnessConfigVersion: cfgCommit.harnessConfigVersion,
+                verificationReport: reportRecord,
+                checkpoint: {
+                  completed_step_index: usage.stepsExecuted,
+                  harness_config: cfgCommit.checkpointHarnessConfig,
+                  task_state: nextTaskState as unknown as Record<string, unknown>,
+                },
+              });
+              committed = true;
+              return {
+                run: termRes.run,
+                outcome: terminalStatus,
+                stepId: null,
+                message: rejectionReason,
+              };
             }
           }
         }
@@ -2478,6 +2532,7 @@ export class CoreAgentOrchestrator implements AgentOrchestrator {
           ],
           harnessConfig: cfgCommit.harnessConfig,
           harnessConfigVersion: cfgCommit.harnessConfigVersion,
+          verificationReport: workingTaskState.latestVerificationReport ?? undefined,
           checkpoint: {
             completed_step_index: usage.stepsExecuted,
             harness_config: cfgCommit.checkpointHarnessConfig,

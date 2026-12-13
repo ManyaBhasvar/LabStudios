@@ -31,6 +31,7 @@ export async function evaluateCompletionWithVerification(params: {
   evidence: readonly EvidenceRecord[];
   artifacts: readonly ArtifactRecord[];
   artifactStorage: PrivateArtifactStorageService;
+  userRequest?: string;
   claims?: readonly StructuredClaim[];
   expectedSheetName?: string;
   requiredColumns?: readonly string[];
@@ -45,6 +46,7 @@ export async function evaluateCompletionWithVerification(params: {
     evidence,
     artifacts,
     artifactStorage,
+    userRequest,
     claims = [],
     expectedSheetName,
     requiredColumns,
@@ -98,11 +100,45 @@ export async function evaluateCompletionWithVerification(params: {
       artifactStorage,
       evidence,
       requirePrimaryWebpageRead: definition.enabledTools.includes("read_webpage"),
+      userRequest,
+      successCriteria: definition.successCriteria,
     });
     events.push(...scholarshipCheck.events);
-    for (const issue of scholarshipCheck.issues) {
-      if (issue.severity === "error") {
+    const scholarshipErrors = scholarshipCheck.issues.filter(
+      (issue) => issue.severity === "error"
+    );
+    if (scholarshipErrors.length > 0) {
+      for (const issue of scholarshipErrors) {
         blockingReasons.push(issue.message);
+        if (!report.issues.some((existing) => existing.message === issue.message)) {
+          report.issues.push(issue);
+        }
+      }
+      report.criteria.push({
+        criterionId: "scholarship_objective_and_evidence",
+        description:
+          "Scholarship objective quantities, verified open deadlines, eligibility analysis, and primary source evidence are satisfied.",
+        required: true,
+        verificationMethod: "deterministic",
+        evidenceReferences: [],
+        status: "unverified",
+        reason: scholarshipErrors.map((i) => i.message).join(" "),
+      });
+      const requiredCriteria = report.criteria.filter((c) => c.required);
+      report.counts.requiredCriteriaEvaluated = requiredCriteria.length;
+      report.counts.criteriaSatisfied = requiredCriteria.filter(
+        (c) => c.status === "verified"
+      ).length;
+      report.counts.criteriaFailed = requiredCriteria.filter(
+        (c) => c.status !== "verified"
+      ).length;
+      report.counts.unverifiedCriteria = report.criteria.filter(
+        (c) => c.status !== "verified"
+      ).length;
+      if (report.status !== "contradicted") {
+        report.status = report.artifacts.some((a) => a.structuralValid)
+          ? "partially_verified"
+          : "unverified";
       }
     }
     if (scholarshipCheck.suggestedAdaptationHint) {
